@@ -1,5 +1,6 @@
 import { SiswaNilai, JurnalMengajarHarian } from '../types';
 import { normalizeMapel } from './googleDriveApi';
+import { recalculateSiswaNilaiList } from './gradeCalculator';
 
 // Default Spreadsheet ID provided by user
 export const DEFAULT_SPREADSHEET_ID = '1khEqfRH_nulcMllKz45oA5-sEEAWN-KjXZP538tC3Sg';
@@ -53,8 +54,8 @@ export function parseCSVToNilai(csvText: string): SiswaNilai[] {
     const rawNamaSiswa = cells[1] || '';
     const mapelValue = normalizeMapel(cells[2] || 'Matematika');
     const rawJpType = (cells[3] || '').trim();
-    const jpTypeLower = rawJpType.toLowerCase();
-    const nilaiValue = parseFloat(cells[4]) || 0;
+    const jpTypeLower = rawJpType.toLowerCase().replace(/\s+/g, ' ').trim();
+    const nilaiValue = parseFloat(String(cells[4] ?? '').replace(',', '.')) || 0;
     const kelasValue = cells[7] || cells[5] || 'VII.A';
 
     if (!rawNamaSiswa || rawNamaSiswa.toLowerCase() === 'nama_siswa' || rawNamaSiswa.toLowerCase() === 'nama' || rawNamaSiswa.toLowerCase() === 'ref_id_siswa') continue;
@@ -96,68 +97,46 @@ export function parseCSVToNilai(csvText: string): SiswaNilai[] {
     const groupObj = tempGroup[groupKey];
 
     // Logika Pemetaan ke Kolom Leger Aplikasi dengan Pencocokan Teks Presisi (Exact Text Matching)
-    // Tanpa penimpaan mendatar (No Duplicate/Fallback Spread)
-    if (rawJpType === 'Tugas 1' || jpTypeLower === 't1' || jpTypeLower === 'tugas 1' || jpTypeLower === 'tugas1') {
+    const tugasMatch = jpTypeLower.match(/^t(?:ugas)?\s*(\d+)$/);
+    const uhMatch = jpTypeLower.match(/^(?:uh|ulangan\s*harian)\s*(\d+)$/);
+
+    if (tugasMatch) {
+      const idx = parseInt(tugasMatch[1], 10);
+      if (idx >= 1 && idx <= 10) {
+        (groupObj as any)[`tugas${idx}`] = nilaiValue;
+      } else if (idx > 10) {
+        groupObj.extraTugas = [...(groupObj.extraTugas || []), nilaiValue];
+      }
+    } else if (jpTypeLower === 'tugas') {
       groupObj.tugas1 = nilaiValue;
-    } else if (rawJpType === 'Tugas 2' || jpTypeLower === 't2' || jpTypeLower === 'tugas 2' || jpTypeLower === 'tugas2') {
-      groupObj.tugas2 = nilaiValue;
-    } else if (rawJpType === 'Tugas 3' || jpTypeLower === 't3' || jpTypeLower === 'tugas 3' || jpTypeLower === 'tugas3') {
-      groupObj.tugas3 = nilaiValue;
-    } else if (rawJpType === 'Tugas 4' || jpTypeLower === 't4' || jpTypeLower === 'tugas 4' || jpTypeLower === 'tugas4') {
-      groupObj.tugas4 = nilaiValue;
-    } else if (rawJpType === 'Tugas 5' || jpTypeLower === 't5' || jpTypeLower === 'tugas 5' || jpTypeLower === 'tugas5') {
-      groupObj.tugas5 = nilaiValue;
-    } else if (rawJpType === 'Tugas 6' || jpTypeLower === 't6' || jpTypeLower === 'tugas 6' || jpTypeLower === 'tugas6') {
-      groupObj.tugas6 = nilaiValue;
-    } else if (rawJpType === 'Tugas 7' || jpTypeLower === 't7' || jpTypeLower === 'tugas 7' || jpTypeLower === 'tugas7') {
-      groupObj.tugas7 = nilaiValue;
-    } else if (rawJpType === 'Tugas 8' || jpTypeLower === 't8' || jpTypeLower === 'tugas 8' || jpTypeLower === 'tugas8') {
-      groupObj.tugas8 = nilaiValue;
-    } else if (rawJpType === 'Tugas 9' || jpTypeLower === 't9' || jpTypeLower === 'tugas 9' || jpTypeLower === 'tugas9') {
-      groupObj.tugas9 = nilaiValue;
-    } else if (rawJpType === 'Tugas 10' || jpTypeLower === 't10' || jpTypeLower === 'tugas 10' || jpTypeLower === 'tugas10') {
-      groupObj.tugas10 = nilaiValue;
-    } else if (rawJpType === 'UH1' || jpTypeLower === 'uh1' || jpTypeLower === 'uh 1') {
+    } else if (uhMatch) {
+      const idx = parseInt(uhMatch[1], 10);
+      if (idx >= 1 && idx <= 5) {
+        (groupObj as any)[`uh${idx}`] = nilaiValue;
+      } else if (idx > 5) {
+        groupObj.extraUh = [...(groupObj.extraUh || []), nilaiValue];
+      }
+    } else if (jpTypeLower === 'uh' || jpTypeLower === 'ulangan harian') {
       groupObj.uh1 = nilaiValue;
-    } else if (rawJpType === 'UH2' || jpTypeLower === 'uh2' || jpTypeLower === 'uh 2') {
-      groupObj.uh2 = nilaiValue;
-    } else if (rawJpType === 'UH3' || jpTypeLower === 'uh3' || jpTypeLower === 'uh 3') {
-      groupObj.uh3 = nilaiValue;
-    } else if (rawJpType === 'UH4' || jpTypeLower === 'uh4' || jpTypeLower === 'uh 4') {
-      groupObj.uh4 = nilaiValue;
-    } else if (rawJpType === 'UH5' || jpTypeLower === 'uh5' || jpTypeLower === 'uh 5') {
-      groupObj.uh5 = nilaiValue;
-    } else if (rawJpType === 'UTS' || jpTypeLower === 'uts') {
+    } else if (
+      jpTypeLower === 'uts' ||
+      jpTypeLower === 'pts' ||
+      jpTypeLower === 'sts' ||
+      jpTypeLower === 'sumatif tengah semester'
+    ) {
       groupObj.uts = nilaiValue;
-    } else if (rawJpType === 'UAS' || jpTypeLower === 'uas') {
+    } else if (
+      jpTypeLower === 'uas' ||
+      jpTypeLower === 'pas' ||
+      jpTypeLower === 'sas' ||
+      jpTypeLower === 'sumatif akhir semester'
+    ) {
       groupObj.uas = nilaiValue;
     }
   }
 
   // Convert grouped mapping to flat array and calculate aggregate average score
-  return Object.values(tempGroup).map(record => {
-    const t1 = record.tugas1 ?? 0;
-    const t2 = record.tugas2 ?? 0;
-    const t3 = record.tugas3 ?? 0;
-    const t4 = record.tugas4 ?? 0;
-    const t5 = record.tugas5 ?? 0;
-    const t6 = record.tugas6 ?? 0;
-    const t7 = record.tugas7 ?? 0;
-    const t8 = record.tugas8 ?? 0;
-    const t9 = record.tugas9 ?? 0;
-    const t10 = record.tugas10 ?? 0;
-
-    const uh1 = record.uh1 ?? 0;
-    const uh2 = record.uh2 ?? 0;
-    const uh3 = record.uh3 ?? 0;
-    const uh4 = record.uh4 ?? 0;
-    const uh5 = record.uh5 ?? 0;
-
-    record.tugas = parseFloat(((t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 + t9 + t10) / 10).toFixed(1));
-    record.uh = parseFloat(((uh1 + uh2 + uh3 + uh4 + uh5) / 5).toFixed(1));
-    record.akhir = parseFloat(((record.tugas + record.uh + record.uts + record.uas) / 4).toFixed(1));
-    return record;
-  });
+  return recalculateSiswaNilaiList(Object.values(tempGroup));
 }
 
 export async function fetchWithCorsProxy(url: string): Promise<string> {

@@ -3,6 +3,7 @@ import Sidebar from './components/Sidebar';
 import Dashboard from './components/Dashboard';
 import ProgramKerjaView from './components/ProgramKerja';
 import AnalisisAkademik from './components/AnalisisAkademik';
+import PeringkatSiswa from './components/PeringkatSiswa';
 import SupervisiGuruView from './components/SupervisiGuru';
 import DokumenKurikulumView from './components/DokumenKurikulum';
 import JurnalMengajarView from './components/JurnalMengajar';
@@ -11,6 +12,7 @@ import AbsenPiketView from './components/AbsenPiket';
 import { User } from 'firebase/auth';
 import { initAuth, googleSignIn, googleSignOut, setManualAccessToken } from './lib/googleDriveAuth';
 import { fetchGoogleSheetValuesWithToken, parseSheetValuesToNilai, parseSheetValuesToJurnal, findSpreadsheetByName, fetchDriveImagesMap, parsePiketSheetValues, fetchPublicGoogleSheetValues } from './lib/googleDriveApi';
+import { recalculateSiswaNilaiList } from './lib/gradeCalculator';
 import { 
   ProgramKerja, 
   SiswaNilai, 
@@ -140,6 +142,20 @@ export default function App() {
     }
   };
 
+  const handleSessionExpired = () => {
+    console.warn("Google Drive session expired (401). Resetting credentials.");
+    setGDriveUser(null);
+    setGDriveToken(null);
+    setGDriveNeedsAuth(true);
+    googleSignOut().catch(err => console.error("Error signing out:", err));
+    
+    setNotifications(prev => {
+      const expiredMsg = "Sesi Google Drive Anda telah berakhir (401). Silakan klik 'Hubungkan Drive' di panel atas untuk masuk kembali.";
+      if (prev.includes(expiredMsg)) return prev;
+      return [expiredMsg, ...prev];
+    });
+  };
+
   // Google Sheets Sync Configuration States
   const [googleSheetId, setGoogleSheetId] = useState<string>(() => {
     const saved = localStorage.getItem('kurikulum_google_sheet_id');
@@ -170,9 +186,20 @@ export default function App() {
   });
 
   const [nilaiSiswa, setNilaiSiswa] = useState<SiswaNilai[]>(() => {
-    const saved = localStorage.getItem('kurikulum_nilai_siswa');
-    return saved ? JSON.parse(saved) : INITIAL_SISWA_NILAI;
+    try {
+      const saved = localStorage.getItem('kurikulum_nilai_siswa');
+      const parsed = saved ? JSON.parse(saved) : INITIAL_SISWA_NILAI;
+      return Array.isArray(parsed) ? recalculateSiswaNilaiList(parsed) : recalculateSiswaNilaiList(INITIAL_SISWA_NILAI);
+    } catch {
+      return recalculateSiswaNilaiList(INITIAL_SISWA_NILAI);
+    }
   });
+
+  // Single source of truth for Analisis Akademik Nilai Akhir (NA) per (siswa, mapel)
+  const computedNilaiSiswa = React.useMemo(
+    () => recalculateSiswaNilaiList(nilaiSiswa),
+    [nilaiSiswa]
+  );
 
   const [intervensi, setIntervensi] = useState<IntervensiSiswa[]>(() => {
     const saved = localStorage.getItem('kurikulum_intervensi');
@@ -296,6 +323,9 @@ export default function App() {
           data = parseSheetValuesToNilai(rows);
         } catch (authError: any) {
           console.warn("REST API fetch failed, trying public CSV fallback:", authError);
+          if (String(authError).includes('401') || (authError?.message && authError.message.includes('401'))) {
+            handleSessionExpired();
+          }
           // If the REST API fails (e.g. token expired or wrong scope), fallback to the public CSV fetch
           data = await fetchGoogleSheetNilai(targetId);
         }
@@ -357,6 +387,9 @@ export default function App() {
           records = parseSheetValuesToJurnal(rows, imagesMap);
         } catch (authError: any) {
           console.warn("REST API Jurnal fetch failed, trying public CSV fallback:", authError);
+          if (String(authError).includes('401') || (authError?.message && authError.message.includes('401'))) {
+            handleSessionExpired();
+          }
           records = await fetchGoogleSheetJurnal(targetId);
         }
       } else {
@@ -403,6 +436,9 @@ export default function App() {
           ]);
         } catch (authError: any) {
           console.warn("REST API Piket fetch failed, trying public CSV fallback:", authError);
+          if (String(authError).includes('401') || (authError?.message && authError.message.includes('401'))) {
+            handleSessionExpired();
+          }
           // Fallback to public CSV
           [datangRows, pulangRows] = await Promise.all([
             fetchPublicGoogleSheetValues(targetId, 'ABSEN DATANG'),
@@ -597,17 +633,17 @@ export default function App() {
       ...newNilai,
       id: `sn-${Date.now()}`
     };
-    setNilaiSiswa(prev => [item, ...prev]);
+    setNilaiSiswa(prev => recalculateSiswaNilaiList([item, ...prev]));
   };
 
   // Handler: Delete student grade
   const handleDeleteNilaiSiswa = (id: string) => {
-    setNilaiSiswa(prev => prev.filter(n => n.id !== id));
+    setNilaiSiswa(prev => recalculateSiswaNilaiList(prev.filter(n => n.id !== id)));
   };
 
   // Handler: Bulk import student grades
   const handleBulkImport = (newRecords: SiswaNilai[]) => {
-    setNilaiSiswa(prev => [...newRecords, ...prev]);
+    setNilaiSiswa(prev => recalculateSiswaNilaiList([...newRecords, ...prev]));
   };
 
   // Handler: Add student remedial intervention
@@ -797,7 +833,7 @@ export default function App() {
         return (
           <Dashboard 
             programs={programs}
-            nilaiSiswa={nilaiSiswa}
+            nilaiSiswa={computedNilaiSiswa}
             intervensi={intervensi}
             supervisi={supervisi}
             compliance={compliance}
@@ -820,7 +856,7 @@ export default function App() {
       case 'analisis-nilai':
         return (
           <AnalisisAkademik 
-            nilaiSiswa={nilaiSiswa}
+            nilaiSiswa={computedNilaiSiswa}
             intervensi={intervensi}
             onAddNilaiSiswa={handleAddNilaiSiswa}
             onAddIntervensi={handleAddIntervensi}
@@ -838,6 +874,12 @@ export default function App() {
             onSyncToGoogleSheets={handleSyncToGoogleSheets}
             gDriveToken={gDriveToken}
             onLoginGDrive={handleGoogleLogin}
+          />
+        );
+      case 'peringkat-siswa':
+        return (
+          <PeringkatSiswa 
+            nilaiSiswa={computedNilaiSiswa}
           />
         );
       case 'supervisi-guru':
@@ -892,6 +934,7 @@ export default function App() {
             onDeleteDocument={handleDeleteDocument}
             gDriveToken={gDriveToken}
             onLoginGDrive={handleGoogleLogin}
+            onSessionExpired={handleSessionExpired}
           />
         );
       default:
@@ -906,6 +949,7 @@ export default function App() {
       case 'program-kerja': return 'Manajemen Program Kerja';
       case 'analisis-akademik':
       case 'analisis-nilai': return 'Analisis Nilai & Intervensi';
+      case 'peringkat-siswa': return 'Peringkat Siswa (Global)';
       case 'supervisi-guru':
       case 'supervisi-administrasi': return 'Administrasi Pembelajaran';
       case 'supervisi-jurnal-kbm': return 'Jurnal Harian Mengajar Guru';

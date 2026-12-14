@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   GraduationCap, 
   Upload, 
@@ -23,10 +23,19 @@ import {
   CloudUpload,
   Copy,
   ExternalLink,
-  FileJson
+  FileJson,
+  Download,
+  Printer
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { SiswaNilai, IntervensiSiswa } from '../types';
 import { generateAppsScriptCode } from '../lib/googleSheetSync';
+import {
+  buildClassDivisorMap,
+  calculateGradeBreakdown,
+  getClassMapelKey,
+  recalculateSiswaNilaiList
+} from '../lib/gradeCalculator';
 
 import GoogleDrivePicker from './GoogleDrivePicker';
 
@@ -118,23 +127,26 @@ export default function AnalisisAkademik({
   const [formUTS, setFormUTS] = useState('80');
   const [formUAS, setFormUAS] = useState('80');
 
+  const [showDetailColumns, setShowDetailColumns] = useState(false);
+  const exportTableRef = useRef<HTMLTableElement | null>(null);
+
   // Detailed assessment form states
   const [formTugas1, setFormTugas1] = useState('80');
-  const [formTugas2, setFormTugas2] = useState('80');
-  const [formTugas3, setFormTugas3] = useState('80');
-  const [formTugas4, setFormTugas4] = useState('80');
-  const [formTugas5, setFormTugas5] = useState('80');
-  const [formTugas6, setFormTugas6] = useState('80');
-  const [formTugas7, setFormTugas7] = useState('80');
-  const [formTugas8, setFormTugas8] = useState('80');
-  const [formTugas9, setFormTugas9] = useState('80');
-  const [formTugas10, setFormTugas10] = useState('80');
+  const [formTugas2, setFormTugas2] = useState('0');
+  const [formTugas3, setFormTugas3] = useState('0');
+  const [formTugas4, setFormTugas4] = useState('0');
+  const [formTugas5, setFormTugas5] = useState('0');
+  const [formTugas6, setFormTugas6] = useState('0');
+  const [formTugas7, setFormTugas7] = useState('0');
+  const [formTugas8, setFormTugas8] = useState('0');
+  const [formTugas9, setFormTugas9] = useState('0');
+  const [formTugas10, setFormTugas10] = useState('0');
 
   const [formUH1, setFormUH1] = useState('80');
-  const [formUH2, setFormUH2] = useState('80');
-  const [formUH3, setFormUH3] = useState('80');
-  const [formUH4, setFormUH4] = useState('80');
-  const [formUH5, setFormUH5] = useState('80');
+  const [formUH2, setFormUH2] = useState('0');
+  const [formUH3, setFormUH3] = useState('0');
+  const [formUH4, setFormUH4] = useState('0');
+  const [formUH5, setFormUH5] = useState('0');
 
   // Form State - Add Intervensi
   const [selectedWarningSiswa, setSelectedWarningSiswa] = useState<SiswaNilai | null>(null);
@@ -150,8 +162,25 @@ export default function AnalisisAkademik({
   // KKM Constant
   const KKM = 70;
 
+  // Class/mapel divisor map & normalized records using strict class-level NA formula
+  const classDivisorMap = React.useMemo(
+    () => buildClassDivisorMap(nilaiSiswa),
+    [nilaiSiswa]
+  );
+
+  const computedNilaiSiswa = React.useMemo(
+    () => recalculateSiswaNilaiList(nilaiSiswa),
+    [nilaiSiswa]
+  );
+
+  const activeFilterDivisor = React.useMemo(() => {
+    if (selectedKelas === 'Semua' || selectedMapel === 'Semua') return null;
+    const key = getClassMapelKey(selectedKelas, selectedMapel);
+    return classDivisorMap[key] || null;
+  }, [classDivisorMap, selectedKelas, selectedMapel]);
+
   // Filtered grade rekap
-  const filteredNilai = nilaiSiswa.filter(item => {
+  const filteredNilai = computedNilaiSiswa.filter(item => {
     const matchesKelas = selectedKelas === 'Semua' ? true : item.kelas === selectedKelas;
     const matchesMapel = selectedMapel === 'Semua' ? true : item.mapel === selectedMapel;
     const matchesSearch = item.nama.toLowerCase().includes(rekapSearch.toLowerCase()) || 
@@ -179,7 +208,7 @@ export default function AnalisisAkademik({
 
   // Leger statistics computation
   const stats = React.useMemo(() => {
-    const list = nilaiSiswa.filter(n => {
+    const list = computedNilaiSiswa.filter(n => {
       const matchK = selectedKelas === 'Semua' ? true : n.kelas === selectedKelas;
       const matchM = selectedMapel === 'Semua' ? true : n.mapel === selectedMapel;
       return matchK && matchM;
@@ -194,14 +223,14 @@ export default function AnalisisAkademik({
     const tuntasPercent = Math.round((tuntasList.length / list.length) * 100);
 
     return {
-      avg: parseFloat((sum / list.length).toFixed(1)),
+      avg: parseFloat((sum / list.length).toFixed(2)),
       max,
       min,
       tuntas: tuntasList.length,
       tuntasPercent,
       underperforming: list.filter(n => n.akhir < KKM)
     };
-  }, [nilaiSiswa, selectedKelas, selectedMapel]);
+  }, [computedNilaiSiswa, selectedKelas, selectedMapel]);
 
   // Chart data for subjects (computed for selectedKelas)
   const chartDataMapel = React.useMemo(() => {
@@ -220,31 +249,31 @@ export default function AnalisisAkademik({
       'Mulok'
     ];
     return mapels.map(m => {
-      const records = nilaiSiswa.filter(n => {
+      const records = computedNilaiSiswa.filter(n => {
         const matchK = selectedKelas === 'Semua' ? true : n.kelas === selectedKelas;
         return matchK && n.mapel === m;
       });
       const avg = records.length > 0 
-        ? parseFloat((records.reduce((acc, curr) => acc + curr.akhir, 0) / records.length).toFixed(1)) 
+        ? parseFloat((records.reduce((acc, curr) => acc + curr.akhir, 0) / records.length).toFixed(2)) 
         : 0;
       return { mapel: m, rataRata: avg, jumlahSiswa: records.length };
     });
-  }, [nilaiSiswa, selectedKelas]);
+  }, [computedNilaiSiswa, selectedKelas]);
 
   // Chart data for classes (computed for selectedMapel)
   const chartDataKelas = React.useMemo(() => {
     const kelases = ['VII.A', 'VII.B', 'VIII', 'IX'];
     return kelases.map(k => {
-      const records = nilaiSiswa.filter(n => {
+      const records = computedNilaiSiswa.filter(n => {
         const matchM = selectedMapel === 'Semua' ? true : n.mapel === selectedMapel;
         return n.kelas === k && matchM;
       });
       const avg = records.length > 0 
-        ? parseFloat((records.reduce((acc, curr) => acc + curr.akhir, 0) / records.length).toFixed(1)) 
+        ? parseFloat((records.reduce((acc, curr) => acc + curr.akhir, 0) / records.length).toFixed(2)) 
         : 0;
       return { kelas: k, rataRata: avg, jumlahSiswa: records.length };
     });
-  }, [nilaiSiswa, selectedMapel]);
+  }, [computedNilaiSiswa, selectedMapel]);
 
   // Bulk Import Parser
   const handleImportSubmit = (e: React.FormEvent) => {
@@ -279,8 +308,7 @@ export default function AnalisisAkademik({
           const uts = parseFloat(parts[6].trim()) || 0;
           const uas = parseFloat(parts[7]?.trim()) || 0;
           
-          // Math average
-          const akhir = parseFloat(((tugas + uh + uts + uas) / 4).toFixed(1));
+          const breakdown = calculateGradeBreakdown({ tugas, uh, uts, uas });
 
           if (nama && kelas && mapel) {
             parsedRecords.push({
@@ -289,11 +317,11 @@ export default function AnalisisAkademik({
               nama,
               kelas,
               mapel,
-              tugas,
-              uh,
-              uts,
-              uas,
-              akhir
+              tugas: breakdown.rataTugas,
+              uh: breakdown.rataUH,
+              uts: breakdown.uts,
+              uas: breakdown.uas,
+              akhir: breakdown.nilaiAkhir
             });
           } else {
             skippedLines++;
@@ -345,20 +373,24 @@ export default function AnalisisAkademik({
     const ts = parseFloat(formUTS) || 0;
     const as = parseFloat(formUAS) || 0;
 
-    const tAvg = parseFloat(((t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 + t9 + t10) / 10).toFixed(1));
-    const hAvg = parseFloat(((u1 + u2 + u3 + u4 + u5) / 5).toFixed(1));
-    const ak = parseFloat(((tAvg + hAvg + ts + as) / 4).toFixed(1));
+    const breakdown = calculateGradeBreakdown({
+      tugas1: t1, tugas2: t2, tugas3: t3, tugas4: t4, tugas5: t5,
+      tugas6: t6, tugas7: t7, tugas8: t8, tugas9: t9, tugas10: t10,
+      uh1: u1, uh2: u2, uh3: u3, uh4: u4, uh5: u5,
+      uts: ts,
+      uas: as
+    });
 
     onAddNilaiSiswa({
       nisn: formNISN || '0000000000',
       nama: formNama,
       kelas: formKelas,
       mapel: formMapel,
-      tugas: tAvg,
-      uh: hAvg,
-      uts: ts,
-      uas: as,
-      akhir: ak,
+      tugas: breakdown.rataTugas,
+      uh: breakdown.rataUH,
+      uts: breakdown.uts,
+      uas: breakdown.uas,
+      akhir: breakdown.nilaiAkhir,
       tugas1: t1,
       tugas2: t2,
       tugas3: t3,
@@ -380,6 +412,43 @@ export default function AnalisisAkademik({
     setFormNISN('');
     setIsAddNilaiOpen(false);
   };
+
+  // Live preview breakdown for manual entry modal (using class/mapel divisor including this entry)
+  const liveManualBreakdown = React.useMemo(() => {
+    const draftRecord: Partial<SiswaNilai> = {
+      kelas: formKelas,
+      mapel: formMapel,
+      tugas1: parseFloat(formTugas1) || 0,
+      tugas2: parseFloat(formTugas2) || 0,
+      tugas3: parseFloat(formTugas3) || 0,
+      tugas4: parseFloat(formTugas4) || 0,
+      tugas5: parseFloat(formTugas5) || 0,
+      tugas6: parseFloat(formTugas6) || 0,
+      tugas7: parseFloat(formTugas7) || 0,
+      tugas8: parseFloat(formTugas8) || 0,
+      tugas9: parseFloat(formTugas9) || 0,
+      tugas10: parseFloat(formTugas10) || 0,
+      uh1: parseFloat(formUH1) || 0,
+      uh2: parseFloat(formUH2) || 0,
+      uh3: parseFloat(formUH3) || 0,
+      uh4: parseFloat(formUH4) || 0,
+      uh5: parseFloat(formUH5) || 0,
+      uts: parseFloat(formUTS) || 0,
+      uas: parseFloat(formUAS) || 0
+    };
+    const sameGroupRecords = nilaiSiswa.filter(
+      (n) => getClassMapelKey(n.kelas, n.mapel) === getClassMapelKey(formKelas, formMapel)
+    );
+    const divisorMap = buildClassDivisorMap([...sameGroupRecords, draftRecord]);
+    const key = getClassMapelKey(formKelas, formMapel);
+    return calculateGradeBreakdown(draftRecord, divisorMap[key]);
+  }, [
+    nilaiSiswa, formKelas, formMapel,
+    formTugas1, formTugas2, formTugas3, formTugas4, formTugas5,
+    formTugas6, formTugas7, formTugas8, formTugas9, formTugas10,
+    formUH1, formUH2, formUH3, formUH4, formUH5,
+    formUTS, formUAS
+  ]);
 
   // Add Intervention submit
   const handleAddIntervensiSubmit = (e: React.FormEvent) => {
@@ -415,11 +484,47 @@ export default function AnalisisAkademik({
     setImportText(sampleText);
   };
 
+  // Export all HTML table columns (Nama, Kelas, Mapel, T1-T10, Rata-rata Tugas, UH1-UH5, Rata-rata UH, UTS, UAS, Nilai Akhir) to .xlsx via SheetJS
+  const handleExportExcel = () => {
+    if (!exportTableRef.current || filteredNilai.length === 0) return;
+
+    const wb = XLSX.utils.table_to_book(exportTableRef.current, {
+      sheet: 'Rekap Nilai'
+    });
+    const sheetName = wb.SheetNames[0];
+    const ws = wb.Sheets[sheetName];
+    ws['!cols'] = [
+      { wch: 5 },  // No
+      { wch: 26 }, // Nama
+      { wch: 10 }, // Kelas
+      { wch: 22 }, // Mapel
+      { wch: 6 }, { wch: 6 }, { wch: 6 }, { wch: 6 }, { wch: 6 },
+      { wch: 6 }, { wch: 6 }, { wch: 6 }, { wch: 6 }, { wch: 6 },
+      { wch: 15 }, // Rata-rata Tugas
+      { wch: 6 }, { wch: 6 }, { wch: 6 }, { wch: 6 }, { wch: 6 },
+      { wch: 14 }, // Rata-rata UH
+      { wch: 8 },  // UTS
+      { wch: 8 },  // UAS
+      { wch: 12 }  // Nilai Akhir
+    ];
+
+    const safeKelas = selectedKelas.replace(/[^a-zA-Z0-9.-]/g, '_');
+    const safeMapel = selectedMapel.replace(/[^a-zA-Z0-9.-]/g, '_');
+    const today = new Date().toISOString().split('T')[0];
+    XLSX.writeFile(wb, `Rekap_Nilai_${safeKelas}_${safeMapel}_${today}.xlsx`);
+  };
+
+  // Print-ready PDF export using @media print CSS (prints only the grade table without sidebar/chrome)
+  const handleExportPDF = () => {
+    if (filteredNilai.length === 0) return;
+    window.print();
+  };
+
   return (
     <div className="space-y-6" id="analisis-akademik-wrapper">
       
       {/* Header Info Panel */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs" id="analisis-header">
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs no-print" id="analisis-header">
         <div>
           <div className="flex items-center gap-2">
             <GraduationCap className="h-5 w-5 text-indigo-600" />
@@ -454,7 +559,7 @@ export default function AnalisisAkademik({
       </div>
 
       {/* FILTER PANEL - Common across tabs */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200/60 flex flex-wrap items-center justify-between gap-4" id="academic-filters-row">
+      <div className="bg-white p-4 rounded-xl border border-slate-200/60 flex flex-wrap items-center justify-between gap-4 no-print" id="academic-filters-row">
         <div className="flex flex-wrap items-center gap-4">
           {/* Kelas Selector */}
           <div className="space-y-0.5">
@@ -505,7 +610,7 @@ export default function AnalisisAkademik({
       </div>
 
       {/* GOOGLE SHEET SYNC CONTROL BAR */}
-      <div className="bg-slate-900 text-slate-100 p-4 rounded-xl border border-slate-800 shadow-md flex flex-col md:flex-row items-center justify-between gap-4" id="google-sheet-sync-panel">
+      <div className="bg-slate-900 text-slate-100 p-4 rounded-xl border border-slate-800 shadow-md flex flex-col md:flex-row items-center justify-between gap-4 no-print" id="google-sheet-sync-panel">
         <div className="flex items-center gap-3">
           <div className="p-2 bg-emerald-600/20 text-emerald-400 rounded-lg border border-emerald-500/30">
             <Database className={`h-5 w-5 ${googleSyncLoading ? 'animate-spin text-sky-400' : ''}`} />
@@ -584,7 +689,7 @@ export default function AnalisisAkademik({
       </div>
 
       {googleSyncError && (
-        <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-2.5 rounded-lg text-xs flex items-start gap-2 animate-fade-in">
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-2.5 rounded-lg text-xs flex items-start gap-2 animate-fade-in no-print">
           <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
           <div>
             <p className="font-bold">Gagal Sinkronisasi Google Sheets:</p>
@@ -594,14 +699,14 @@ export default function AnalisisAkademik({
       )}
 
       {pushStatus === 'success' && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2.5 rounded-lg text-xs flex items-center gap-2 animate-fade-in">
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2.5 rounded-lg text-xs flex items-center gap-2 animate-fade-in no-print">
           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 animate-bounce" />
           <p className="font-semibold">{pushMessage}</p>
         </div>
       )}
 
       {pushStatus === 'error' && (
-        <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-2.5 rounded-lg text-xs flex items-center gap-2 animate-fade-in">
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-2.5 rounded-lg text-xs flex items-center gap-2 animate-fade-in no-print">
           <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
           <p className="font-semibold">{pushMessage}</p>
         </div>
@@ -612,7 +717,7 @@ export default function AnalisisAkademik({
         <div className="space-y-6" id="rekap-subtab-view">
           
           {/* Quick Info & Action Header */}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3" id="rekap-header-actions">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 no-print" id="rekap-header-actions">
             <div className="relative max-w-md w-full">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input 
@@ -623,7 +728,29 @@ export default function AnalisisAkademik({
                 className="w-full pl-9 pr-4 py-1.5 bg-white border border-slate-200 hover:border-slate-300 focus:border-indigo-500 focus:bg-white text-xs rounded-lg transition-all outline-none"
               />
             </div>
-            <div className="flex items-center gap-2 self-start shrink-0">
+            <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto shrink-0">
+              <button 
+                type="button"
+                id="btn-export-excel"
+                onClick={handleExportExcel}
+                disabled={filteredNilai.length === 0}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold rounded-lg border border-emerald-200 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Unduh seluruh data nilai (termasuk T1-T10 & UH1-UH5) ke file Excel (.xlsx)"
+              >
+                <Download className="h-4 w-4 text-emerald-600" />
+                Ekspor ke Excel
+              </button>
+              <button 
+                type="button"
+                id="btn-export-pdf"
+                onClick={handleExportPDF}
+                disabled={filteredNilai.length === 0}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold rounded-lg border border-rose-200 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Cetak atau simpan area tabel nilai sebagai PDF"
+              >
+                <Printer className="h-4 w-4 text-rose-600" />
+                Ekspor ke PDF
+              </button>
               <button 
                 onClick={() => setIsImportOpen(true)}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg border border-slate-200 transition-colors cursor-pointer"
@@ -643,14 +770,57 @@ export default function AnalisisAkademik({
 
           {/* Ledger Table Grid */}
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden" id="grades-table-card">
-            <div className="px-5 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50/40">
-              <h3 className="font-bold text-sm text-slate-800">
-                Peta Leger Nilai Ganjil • Kelas: {selectedKelas} • Mapel: {selectedMapel}
-              </h3>
-              <span className="text-[10px] text-slate-400 font-semibold">{filteredNilai.length} Baris Data Terdaftar</span>
+            {/* Print-Only Formal School Header */}
+            <div className="print-only mb-4 pb-3 border-b-2 border-slate-800">
+              <div className="flex items-start justify-between">
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500">SIMUTU • Kurikulum Merdeka</p>
+                  <h2 className="text-base font-extrabold text-slate-900 uppercase">SMP NEGERI 2 PURIALA</h2>
+                  <p className="text-xs font-bold text-slate-700 mt-0.5">
+                    Laporan Rekapitulasi Nilai Akhir (NA) Siswa
+                  </p>
+                </div>
+                <div className="text-right text-[10px] text-slate-600 space-y-0.5">
+                  <p>Kelas: <strong>{selectedKelas}</strong> • Mapel: <strong>{selectedMapel}</strong></p>
+                  {activeFilterDivisor && (
+                    <p>Pembagi Kelas: <strong>{activeFilterDivisor.hasDetailedTugas ? activeFilterDivisor.activeTugasIndices.length : 1} Tugas</strong> • <strong>{activeFilterDivisor.hasDetailedUH ? activeFilterDivisor.activeUhIndices.length : 1} UH</strong></p>
+                  )}
+                  <p>Dicetak: <strong>{new Date().toLocaleDateString('id-ID', { dateStyle: 'long' })}</strong></p>
+                </div>
+              </div>
             </div>
 
-            <div className="overflow-x-auto p-0">
+            <div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 bg-slate-50/40 no-print">
+              <div>
+                <h3 className="font-bold text-sm text-slate-800">
+                  Rekapitulasi Nilai Akhir (NA) • Kelas: {selectedKelas} • Mapel: {selectedMapel}
+                </h3>
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  Rumus: <span className="font-semibold text-slate-700">(Rata-rata Tugas × 20%) + (Rata-rata UH × 10%) + (UTS/PTS × 30%) + (UAS/PAS × 40%)</span> • Pembagi Tugas &amp; UH mengikuti jumlah terbanyak di kelas/mapel (nilai 0 tetap dihitung)
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {activeFilterDivisor && (
+                  <span className="px-2.5 py-1 text-[10px] font-bold rounded-lg bg-slate-100 text-slate-700 border border-slate-200">
+                    Pembagi Kelas: {activeFilterDivisor.hasDetailedTugas ? activeFilterDivisor.activeTugasIndices.length : 1} Tugas • {activeFilterDivisor.hasDetailedUH ? activeFilterDivisor.activeUhIndices.length : 1} UH
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowDetailColumns(prev => !prev)}
+                  className={`px-2.5 py-1 text-[10px] font-bold rounded-lg border transition-colors cursor-pointer ${
+                    showDetailColumns
+                      ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {showDetailColumns ? 'Tampilan Ringkas (NA)' : 'Lihat Rincian T1-T10 & UH1-UH5'}
+                </button>
+                <span className="text-[10px] text-slate-400 font-semibold">{filteredNilai.length} Baris</span>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto p-0" id="grades-table-scroll">
               {filteredNilai.length === 0 ? (
                 <div className="p-12 text-center text-slate-500">
                   <Info className="h-10 w-10 text-slate-300 mx-auto mb-2" />
@@ -658,31 +828,53 @@ export default function AnalisisAkademik({
                   <p className="text-[10px] text-slate-400 mt-0.5">Pilih filter kelas lain atau silakan import / input nilai siswa baru.</p>
                 </div>
               ) : (
-                <table className="w-full text-left border-collapse">
+                <table className="w-full text-left border-collapse" id="grades-data-table">
                   <thead>
                     <tr className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase bg-slate-50/20">
-                      <th className="py-3 px-5">Nama Lengkap</th>
+                      <th className="py-3 px-5">Nama</th>
                       <th className="py-3 px-3">Kelas</th>
-                      <th className="py-3 px-3">Mata Pelajaran</th>
-                      <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 1">T1</th>
-                      <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 2">T2</th>
-                      <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 3">T3</th>
-                      <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 4">T4</th>
-                      <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 5">T5</th>
-                      <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 6">T6</th>
-                      <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 7">T7</th>
-                      <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 8">T8</th>
-                      <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 9">T9</th>
-                      <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 10">T10</th>
-                      <th className="py-3 px-1.5 text-center bg-emerald-50/20 text-emerald-700" title="Ulangan Harian 1">UH1</th>
-                      <th className="py-3 px-1.5 text-center bg-emerald-50/20 text-emerald-700" title="Ulangan Harian 2">UH2</th>
-                      <th className="py-3 px-1.5 text-center bg-emerald-50/20 text-emerald-700" title="Ulangan Harian 3">UH3</th>
-                      <th className="py-3 px-1.5 text-center bg-emerald-50/20 text-emerald-700" title="Ulangan Harian 4">UH4</th>
-                      <th className="py-3 px-1.5 text-center bg-emerald-50/20 text-emerald-700" title="Ulangan Harian 5">UH5</th>
-                      <th className="py-3 px-3 text-center">UTS</th>
-                      <th className="py-3 px-3 text-center">UAS</th>
-                      <th className="py-3 px-4 text-center bg-slate-50">Nilai Akhir</th>
-                      <th className="py-3 px-5 text-right">Aksi</th>
+                      <th className="py-3 px-3">Mapel</th>
+                      {showDetailColumns && (
+                        <>
+                          <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 1">T1</th>
+                          <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 2">T2</th>
+                          <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 3">T3</th>
+                          <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 4">T4</th>
+                          <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 5">T5</th>
+                          <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 6">T6</th>
+                          <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 7">T7</th>
+                          <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 8">T8</th>
+                          <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 9">T9</th>
+                          <th className="py-3 px-1.5 text-center bg-indigo-50/20 text-indigo-700" title="Tugas 10">T10</th>
+                        </>
+                      )}
+                      <th className="py-3 px-3 text-center bg-indigo-50/20 text-indigo-700">
+                        <div>Rata-rata Tugas</div>
+                        <div className="text-[8px] font-semibold text-indigo-500 normal-case">Bobot 20%</div>
+                      </th>
+                      {showDetailColumns && (
+                        <>
+                          <th className="py-3 px-1.5 text-center bg-emerald-50/20 text-emerald-700" title="Ulangan Harian 1">UH1</th>
+                          <th className="py-3 px-1.5 text-center bg-emerald-50/20 text-emerald-700" title="Ulangan Harian 2">UH2</th>
+                          <th className="py-3 px-1.5 text-center bg-emerald-50/20 text-emerald-700" title="Ulangan Harian 3">UH3</th>
+                          <th className="py-3 px-1.5 text-center bg-emerald-50/20 text-emerald-700" title="Ulangan Harian 4">UH4</th>
+                          <th className="py-3 px-1.5 text-center bg-emerald-50/20 text-emerald-700" title="Ulangan Harian 5">UH5</th>
+                        </>
+                      )}
+                      <th className="py-3 px-3 text-center bg-emerald-50/20 text-emerald-700">
+                        <div>Rata-rata UH</div>
+                        <div className="text-[8px] font-semibold text-emerald-600 normal-case">Bobot 10%</div>
+                      </th>
+                      <th className="py-3 px-3 text-center">
+                        <div>UTS</div>
+                        <div className="text-[8px] font-semibold text-slate-400 normal-case">PTS • 30%</div>
+                      </th>
+                      <th className="py-3 px-3 text-center">
+                        <div>UAS</div>
+                        <div className="text-[8px] font-semibold text-slate-400 normal-case">PAS • 40%</div>
+                      </th>
+                      <th className="py-3 px-4 text-center bg-slate-50 text-slate-700">Nilai Akhir</th>
+                      <th className="py-3 px-5 text-right no-print">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs text-slate-600">
@@ -691,33 +883,43 @@ export default function AnalisisAkademik({
                         <td className="py-3.5 px-5 font-bold text-slate-800">{item.nama}</td>
                         <td className="py-3.5 px-3"><span className="bg-slate-100 text-slate-700 font-semibold px-2 py-0.5 rounded">{item.kelas}</span></td>
                         <td className="py-3.5 px-3 font-medium text-slate-500">{item.mapel}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas1 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas2 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas3 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas4 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas5 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas6 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas7 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas8 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas9 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas10 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-emerald-50/5 font-semibold text-slate-700">{item.uh1 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-emerald-50/5 font-semibold text-slate-700">{item.uh2 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-emerald-50/5 font-semibold text-slate-700">{item.uh3 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-emerald-50/5 font-semibold text-slate-700">{item.uh4 ?? 0}</td>
-                        <td className="py-3.5 px-1.5 text-center bg-emerald-50/5 font-semibold text-slate-700">{item.uh5 ?? 0}</td>
-                        <td className="py-3.5 px-3 text-center font-semibold text-slate-700">{item.uts}</td>
-                        <td className="py-3.5 px-3 text-center font-semibold text-slate-700">{item.uas}</td>
+                        {showDetailColumns && (
+                          <>
+                            <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas1 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas2 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas3 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas4 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas5 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas6 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas7 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas8 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas9 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-indigo-50/5 font-semibold text-slate-700">{item.tugas10 ?? 0}</td>
+                          </>
+                        )}
+                        <td className="py-3.5 px-3 text-center bg-indigo-50/10 font-bold text-indigo-700">{item.tugas.toFixed(2)}</td>
+                        {showDetailColumns && (
+                          <>
+                            <td className="py-3.5 px-1.5 text-center bg-emerald-50/5 font-semibold text-slate-700">{item.uh1 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-emerald-50/5 font-semibold text-slate-700">{item.uh2 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-emerald-50/5 font-semibold text-slate-700">{item.uh3 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-emerald-50/5 font-semibold text-slate-700">{item.uh4 ?? 0}</td>
+                            <td className="py-3.5 px-1.5 text-center bg-emerald-50/5 font-semibold text-slate-700">{item.uh5 ?? 0}</td>
+                          </>
+                        )}
+                        <td className="py-3.5 px-3 text-center bg-emerald-50/10 font-bold text-emerald-700">{item.uh.toFixed(2)}</td>
+                        <td className="py-3.5 px-3 text-center font-semibold text-slate-700">{item.uts ?? 0}</td>
+                        <td className="py-3.5 px-3 text-center font-semibold text-slate-700">{item.uas ?? 0}</td>
                         <td className="py-3.5 px-4 text-center bg-slate-50 font-extrabold">
-                          <span className={`px-2 py-0.5 rounded ${
+                          <span className={`px-2.5 py-1 rounded ${
                             item.akhir < KKM 
                               ? 'text-rose-600 bg-rose-50 border border-rose-100' 
                               : 'text-emerald-700 bg-emerald-50 border border-emerald-100'
                           }`}>
-                            {item.akhir}
+                            {item.akhir.toFixed(2)}
                           </span>
                         </td>
-                        <td className="py-3.5 px-5 text-right" onClick={(e) => e.stopPropagation()}>
+                        <td className="py-3.5 px-5 text-right no-print" onClick={(e) => e.stopPropagation()}>
                           <div className="flex items-center justify-end gap-2">
                             {item.akhir < KKM && (
                               <button
@@ -750,7 +952,85 @@ export default function AnalisisAkademik({
                 </table>
               )}
             </div>
+
+            {/* Print-Only Summary & Signature Footer */}
+            <div className="print-only mt-5 pt-3 border-t border-slate-300 text-[10px] text-slate-700">
+              <div className="flex items-start justify-between">
+                <div className="space-y-0.5">
+                  <p>Total Data: <strong>{filteredNilai.length} siswa</strong> • Rata-rata Kelompok: <strong>{stats.avg}</strong> • Ketuntasan (KKM 70): <strong>{stats.tuntasPercent}%</strong></p>
+                  <p className="text-[9px] text-slate-500">Rumus NA = (Rata-rata Tugas × 20%) + (Rata-rata UH × 10%) + (UTS × 30%) + (UAS × 40%)</p>
+                </div>
+                <div className="text-center pr-6">
+                  <p>Puriala, {new Date().toLocaleDateString('id-ID', { dateStyle: 'long' })}</p>
+                  <p className="font-semibold">Wakasek Kurikulum</p>
+                  <div className="h-10"></div>
+                  <p className="font-bold underline">Suherman, S.Pd.Gr</p>
+                </div>
+              </div>
+            </div>
           </div>
+
+          {/* Hidden Full HTML Table for SheetJS Excel Export (always includes Nama, Kelas, Mapel, T1-T10, Rata-rata Tugas, UH1-UH5, Rata-rata UH, UTS, UAS, Nilai Akhir) */}
+          <table ref={exportTableRef} id="export-nilai-full-table" className="hidden" aria-hidden="true">
+            <thead>
+              <tr>
+                <th>No</th>
+                <th>Nama</th>
+                <th>Kelas</th>
+                <th>Mapel</th>
+                <th>T1</th>
+                <th>T2</th>
+                <th>T3</th>
+                <th>T4</th>
+                <th>T5</th>
+                <th>T6</th>
+                <th>T7</th>
+                <th>T8</th>
+                <th>T9</th>
+                <th>T10</th>
+                <th>Rata-rata Tugas</th>
+                <th>UH1</th>
+                <th>UH2</th>
+                <th>UH3</th>
+                <th>UH4</th>
+                <th>UH5</th>
+                <th>Rata-rata UH</th>
+                <th>UTS</th>
+                <th>UAS</th>
+                <th>Nilai Akhir</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredNilai.map((item, idx) => (
+                <tr key={`export-${item.id}`}>
+                  <td>{idx + 1}</td>
+                  <td>{item.nama}</td>
+                  <td>{item.kelas}</td>
+                  <td>{item.mapel}</td>
+                  <td>{item.tugas1 ?? 0}</td>
+                  <td>{item.tugas2 ?? 0}</td>
+                  <td>{item.tugas3 ?? 0}</td>
+                  <td>{item.tugas4 ?? 0}</td>
+                  <td>{item.tugas5 ?? 0}</td>
+                  <td>{item.tugas6 ?? 0}</td>
+                  <td>{item.tugas7 ?? 0}</td>
+                  <td>{item.tugas8 ?? 0}</td>
+                  <td>{item.tugas9 ?? 0}</td>
+                  <td>{item.tugas10 ?? 0}</td>
+                  <td>{item.tugas.toFixed(2)}</td>
+                  <td>{item.uh1 ?? 0}</td>
+                  <td>{item.uh2 ?? 0}</td>
+                  <td>{item.uh3 ?? 0}</td>
+                  <td>{item.uh4 ?? 0}</td>
+                  <td>{item.uh5 ?? 0}</td>
+                  <td>{item.uh.toFixed(2)}</td>
+                  <td>{item.uts ?? 0}</td>
+                  <td>{item.uas ?? 0}</td>
+                  <td>{item.akhir.toFixed(2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 
@@ -1091,7 +1371,10 @@ export default function AnalisisAkademik({
               {/* Nilai Block */}
               <div className="bg-slate-50 p-4 rounded-xl border border-slate-100 space-y-4 max-h-[320px] overflow-y-auto">
                 <div>
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Nilai Tugas (T1 - T10)</p>
+                  <div className="flex items-center justify-between mb-2">
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Nilai Tugas (T1 - T10) • Bobot 20%</p>
+                    <span className="text-[9px] font-semibold text-indigo-600">Pembagi ikut kelas/mapel (0 dihitung)</span>
+                  </div>
                   <div className="grid grid-cols-5 gap-1.5 text-center">
                     {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
                       const getters: {[key: number]: string} = {
@@ -1119,7 +1402,10 @@ export default function AnalisisAkademik({
                 </div>
 
                 <div>
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Ulangan Harian (UH1 - UH5)</p>
+                  <div className="flex items-center justify-between mb-2">
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Ulangan Harian (UH1 - UH5) • Bobot 10%</p>
+                    <span className="text-[9px] font-semibold text-emerald-600">Pembagi ikut kelas/mapel (0 dihitung)</span>
+                  </div>
                   <div className="grid grid-cols-5 gap-1.5 text-center">
                     {[1, 2, 3, 4, 5].map((num) => {
                       const getters: {[key: number]: string} = {
@@ -1148,7 +1434,7 @@ export default function AnalisisAkademik({
                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Ujian Semester</p>
                   <div className="grid grid-cols-2 gap-3 text-center">
                     <div className="space-y-1">
-                      <label className="text-[9px] font-semibold text-slate-500 block">UTS</label>
+                      <label className="text-[9px] font-semibold text-slate-500 block">UTS / PTS (30%)</label>
                       <input 
                         type="number" 
                         min="0" max="100" 
@@ -1158,7 +1444,7 @@ export default function AnalisisAkademik({
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-[9px] font-semibold text-slate-500 block">UAS</label>
+                      <label className="text-[9px] font-semibold text-slate-500 block">UAS / PAS (40%)</label>
                       <input 
                         type="number" 
                         min="0" max="100" 
@@ -1166,6 +1452,20 @@ export default function AnalisisAkademik({
                         onChange={(e) => setFormUAS(e.target.value)}
                         className="w-full text-center text-xs p-2 bg-white border border-slate-200 focus:border-indigo-500 rounded outline-none"
                       />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live NA Calculation Preview */}
+                <div className="bg-white border border-indigo-100 rounded-lg p-3 flex items-center justify-between text-[11px]">
+                  <div className="space-y-0.5 text-slate-600">
+                    <div>Rata Tugas: <strong className="text-indigo-700">{liveManualBreakdown.rataTugas.toFixed(2)}</strong> (pembagi: {liveManualBreakdown.jumlahTugasKelas})</div>
+                    <div>Rata UH: <strong className="text-emerald-700">{liveManualBreakdown.rataUH.toFixed(2)}</strong> (pembagi: {liveManualBreakdown.jumlahUHKelas})</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[9px] font-bold text-slate-400 uppercase">Pratinjau Nilai Akhir</div>
+                    <div className={`text-base font-extrabold ${liveManualBreakdown.nilaiAkhir < KKM ? 'text-rose-600' : 'text-emerald-700'}`}>
+                      {liveManualBreakdown.nilaiAkhir.toFixed(2)}
                     </div>
                   </div>
                 </div>

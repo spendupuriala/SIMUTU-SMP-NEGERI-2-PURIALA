@@ -15,6 +15,21 @@ export interface ProgramKerja {
   notes?: string;
 }
 
+export const MASTER_MAPEL_LIST: string[] = [
+  'Pendidikan Pancasila',
+  'Matematika',
+  'PJOK',
+  'IPS',
+  'Prakarya',
+  'IPA',
+  'Pendidikan Agama Islam',
+  'Koding',
+  'Informatika',
+  'Bahasa Inggris',
+  'Bahasa Indonesia',
+  'Mulok'
+];
+
 export interface SiswaNilai {
   id: string;
   nisn: string;
@@ -41,6 +56,9 @@ export interface SiswaNilai {
   uh3?: number;
   uh4?: number;
   uh5?: number;
+  extraTugas?: number[];
+  extraUh?: number[];
+  semester?: 'Ganjil' | 'Genap';
 }
 
 export interface IntervensiSiswa {

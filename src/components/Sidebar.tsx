@@ -7,7 +7,8 @@ import {
   FileText,
   School,
   ChevronRight,
-  X
+  X,
+  Trophy
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -59,6 +60,11 @@ export default function Sidebar({
           id: 'analisis-akademik',
           label: 'Analisis Akademik',
           icon: GraduationCap,
+        },
+        {
+          id: 'peringkat-siswa',
+          label: 'Peringkat Siswa (Global)',
+          icon: Trophy,
         }
       ]
     },

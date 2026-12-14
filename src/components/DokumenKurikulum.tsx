@@ -32,6 +32,7 @@ interface DokumenKurikulumProps {
   onDeleteDocument?: (id: string) => void;
   gDriveToken?: string | null;
   onLoginGDrive?: () => Promise<void>;
+  onSessionExpired?: () => void;
 }
 
 export default function DokumenKurikulumView({
@@ -41,7 +42,8 @@ export default function DokumenKurikulumView({
   onAddRevisi,
   onDeleteDocument,
   gDriveToken,
-  onLoginGDrive
+  onLoginGDrive,
+  onSessionExpired
 }: DokumenKurikulumProps) {
   // Filters
   const [search, setSearch] = useState('');
@@ -177,6 +179,9 @@ export default function DokumenKurikulumView({
     } catch (err: any) {
       console.warn("Scan drive error:", err);
       setScanError(err.message || "Gagal memindai folder Google Drive.");
+      if (String(err).includes('401') || (err?.message && err.message.includes('401'))) {
+        if (onSessionExpired) onSessionExpired();
+      }
     } finally {
       setIsScanningDrive(false);
     }
@@ -264,6 +269,9 @@ export default function DokumenKurikulumView({
             console.error('Google Drive Upload error (falling back to local):', err);
             // Fallback: Notify user it's saved locally and will be synced later
             setLocalSuccessMsg("Dokumen berhasil disimpan secara lokal (Akan disinkronkan ke Drive saat terhubung)");
+            if (String(err).includes('401') || (err?.message && err.message.includes('401'))) {
+              if (onSessionExpired) onSessionExpired();
+            }
           }
         } else {
           // No Google Drive Token: Inform user about local saving fallback
