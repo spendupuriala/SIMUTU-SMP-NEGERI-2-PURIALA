@@ -14,26 +14,40 @@ import {
   ChevronRight, 
   FileText,
   Trash2,
-  CalendarDays
+  Pencil,
+  AlertCircle,
+  ExternalLink,
+  Loader2
 } from 'lucide-react';
 import { ProgramKerja } from '../types';
+
+export interface UpdateProgramResult {
+  success: boolean;
+  synced?: boolean;
+  message?: string;
+  error?: string;
+}
 
 interface ProgramKerjaProps {
   programs: ProgramKerja[];
   onAddProgram: (program: Omit<ProgramKerja, 'id'>) => void;
+  onUpdateProgram?: (id: string, updates: Partial<ProgramKerja>) => Promise<UpdateProgramResult> | UpdateProgramResult | void;
   onUpdateProgramStatus: (id: string, status: ProgramKerja['status']) => void;
   onUploadEvidence: (id: string, fileInfo: { name: string; size: string; date: string }) => void;
   onUpdateProgramNotes: (id: string, notes: string) => void;
   onDeleteProgram?: (id: string) => void;
+  currentUserName?: string;
 }
 
 export default function ProgramKerjaView({
   programs,
   onAddProgram,
+  onUpdateProgram,
   onUpdateProgramStatus,
   onUploadEvidence,
   onUpdateProgramNotes,
-  onDeleteProgram
+  onDeleteProgram,
+  currentUserName = 'Suherman, S.Pd.Gr'
 }: ProgramKerjaProps) {
   // States
   const [searchTerm, setSearchTerm] = useState('');
@@ -46,6 +60,49 @@ export default function ProgramKerjaView({
   const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState(false);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
 
+  // Edit Modal states
+  const [editingProgram, setEditingProgram] = useState<ProgramKerja | null>(null);
+  const [editNama, setEditNama] = useState('');
+  const [editPJ, setEditPJ] = useState('');
+  const [editTarget, setEditTarget] = useState('');
+  const [editSemester, setEditSemester] = useState<'1' | '2'>('1');
+  const [editTahun, setEditTahun] = useState('');
+  const [editDeskripsi, setEditDeskripsi] = useState('');
+  const [editEvidenceName, setEditEvidenceName] = useState('');
+  const [editEvidenceUrl, setEditEvidenceUrl] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  // Inline Right Panel Edit states
+  const [isPanelEditing, setIsPanelEditing] = useState(false);
+  const [panelEditNama, setPanelEditNama] = useState('');
+  const [panelEditPJ, setPanelEditPJ] = useState('');
+  const [panelEditTarget, setPanelEditTarget] = useState('');
+  const [panelEditSemester, setPanelEditSemester] = useState<'1' | '2'>('1');
+  const [panelEditTahun, setPanelEditTahun] = useState('');
+  const [panelEditDeskripsi, setPanelEditDeskripsi] = useState('');
+  const [panelEditError, setPanelEditError] = useState<string | null>(null);
+  const [isSavingPanelEdit, setIsSavingPanelEdit] = useState(false);
+
+  // Keep selected program in sync with latest state
+  const activeSelectedProgram = selectedProgram
+    ? programs.find((p) => p.id === selectedProgram.id) || null
+    : null;
+
+  // Toast notification state
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string; detail?: string } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = (type: 'success' | 'error', message: string, detail?: string) => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ type, message, detail });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 4500);
+  };
+
   // Form input states
   const [newProgramName, setNewProgramName] = useState('');
   const [newProgramSemester, setNewProgramSemester] = useState<'1' | '2'>('1');
@@ -55,6 +112,203 @@ export default function ProgramKerjaView({
 
   // File Upload Ref
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const extractYear = (value: string) => {
+    const match = value?.match(/\b(20\d{2})\b/);
+    return match ? match[1] : String(new Date().getFullYear());
+  };
+
+  const formatUpdatedAt = (iso?: string) => {
+    if (!iso) return '';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return iso;
+    return date.toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  };
+
+  const isSafeUrl = (url: string) => {
+    const trimmed = url.trim();
+    if (!trimmed) return true;
+    return /^https?:\/\//i.test(trimmed) || trimmed.startsWith('/');
+  };
+
+  const openEditModal = (program: ProgramKerja) => {
+    setEditingProgram(program);
+    setEditNama(program.program || '');
+    setEditPJ(program.tanggungJawab || '');
+    setEditTarget(program.targetWaktu || '');
+    setEditSemester(String(program.semester) === '2' ? '2' : '1');
+    setEditTahun(program.tahun || extractYear(program.targetWaktu));
+    setEditDeskripsi(program.deskripsi ?? program.notes ?? '');
+    setEditEvidenceName(program.evidenceName || '');
+    setEditEvidenceUrl(program.evidenceUrl || '');
+    setEditError(null);
+  };
+
+  const closeEditModal = () => {
+    if (isSavingEdit) return;
+    setEditingProgram(null);
+    setEditError(null);
+  };
+
+  const selectProgramRow = (program: ProgramKerja) => {
+    setSelectedProgram(program);
+    setIsPanelEditing(false);
+    setPanelEditError(null);
+  };
+
+  const openPanelEdit = (program: ProgramKerja) => {
+    setPanelEditNama(program.program || '');
+    setPanelEditPJ(program.tanggungJawab || '');
+    setPanelEditTarget(program.targetWaktu || '');
+    setPanelEditSemester(String(program.semester) === '2' ? '2' : '1');
+    setPanelEditTahun(program.tahun || extractYear(program.targetWaktu));
+    setPanelEditDeskripsi(program.deskripsi ?? program.notes ?? '');
+    setPanelEditError(null);
+    setIsPanelEditing(true);
+  };
+
+  const cancelPanelEdit = () => {
+    if (isSavingPanelEdit) return;
+    setIsPanelEditing(false);
+    setPanelEditError(null);
+  };
+
+  const handlePanelEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSelectedProgram) return;
+
+    const trimmedNama = panelEditNama.trim();
+    if (!trimmedNama) {
+      setPanelEditError('Nama Program wajib diisi. Silakan lengkapi nama program terlebih dahulu.');
+      return;
+    }
+
+    setPanelEditError(null);
+    setIsSavingPanelEdit(true);
+
+    const nowIso = new Date().toISOString();
+    const trimmedDeskripsi = panelEditDeskripsi.trim();
+    const updates: Partial<ProgramKerja> = {
+      program: trimmedNama,
+      tanggungJawab: panelEditPJ.trim(),
+      targetWaktu: panelEditTarget.trim(),
+      semester: parseInt(panelEditSemester, 10) as 1 | 2,
+      tahun: panelEditTahun.trim() || undefined,
+      deskripsi: trimmedDeskripsi || undefined,
+      notes: activeSelectedProgram.deskripsi === undefined ? (trimmedDeskripsi || undefined) : activeSelectedProgram.notes,
+      updated_at: nowIso,
+      updated_by: currentUserName
+    };
+
+    try {
+      const result = onUpdateProgram
+        ? await onUpdateProgram(activeSelectedProgram.id, updates)
+        : { success: true };
+
+      if (result && result.success === false) {
+        setPanelEditError(result.error || 'Gagal memperbarui program kerja. Silakan coba lagi.');
+        setIsSavingPanelEdit(false);
+        return;
+      }
+
+      setSelectedProgram({
+        ...activeSelectedProgram,
+        ...updates
+      });
+      setIsSavingPanelEdit(false);
+      setIsPanelEditing(false);
+      setPanelEditError(null);
+      showToast(
+        'success',
+        'Program kerja berhasil diperbarui',
+        result && result.error
+          ? `Tersimpan di aplikasi (${result.error})`
+          : result && result.message
+          ? result.message
+          : undefined
+      );
+    } catch (err: any) {
+      setPanelEditError(err?.message || 'Terjadi kesalahan saat menyimpan perubahan. Silakan coba lagi.');
+      setIsSavingPanelEdit(false);
+    }
+  };
+
+  const handleEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProgram) return;
+
+    const trimmedNama = editNama.trim();
+    if (!trimmedNama) {
+      setEditError('Nama Program wajib diisi. Silakan lengkapi nama program terlebih dahulu.');
+      return;
+    }
+
+    const trimmedUrl = editEvidenceUrl.trim();
+    if (trimmedUrl && !isSafeUrl(trimmedUrl)) {
+      setEditError('Link bukti fisik tidak valid. Gunakan awalan https:// atau http://.');
+      return;
+    }
+
+    setEditError(null);
+    setIsSavingEdit(true);
+
+    const nowIso = new Date().toISOString();
+    const trimmedDeskripsi = editDeskripsi.trim();
+    const updates: Partial<ProgramKerja> = {
+      program: trimmedNama,
+      tanggungJawab: editPJ.trim(),
+      targetWaktu: editTarget.trim(),
+      semester: parseInt(editSemester, 10) as 1 | 2,
+      tahun: editTahun.trim() || undefined,
+      deskripsi: trimmedDeskripsi || undefined,
+      notes: trimmedDeskripsi || (editingProgram.deskripsi !== undefined ? editingProgram.notes : undefined),
+      evidenceName: editEvidenceName.trim() || undefined,
+      evidenceUrl: trimmedUrl || undefined,
+      updated_at: nowIso,
+      updated_by: currentUserName
+    };
+
+    try {
+      const result = onUpdateProgram
+        ? await onUpdateProgram(editingProgram.id, updates)
+        : { success: true };
+
+      if (result && result.success === false) {
+        setEditError(result.error || 'Gagal memperbarui program kerja. Silakan coba lagi.');
+        setIsSavingEdit(false);
+        return;
+      }
+
+      if (selectedProgram && selectedProgram.id === editingProgram.id) {
+        setSelectedProgram({
+          ...selectedProgram,
+          ...updates
+        });
+      }
+
+      setIsSavingEdit(false);
+      setEditingProgram(null);
+      setEditError(null);
+      showToast(
+        'success',
+        'Program kerja berhasil diperbarui',
+        result && result.error
+          ? `Tersimpan di aplikasi (${result.error})`
+          : result && result.message
+          ? result.message
+          : undefined
+      );
+    } catch (err: any) {
+      setEditError(err?.message || 'Terjadi kesalahan saat menyimpan perubahan. Silakan coba lagi.');
+      setIsSavingEdit(false);
+    }
+  };
 
   // Filters
   const filteredPrograms = programs.filter(p => {
@@ -161,6 +415,40 @@ export default function ProgramKerjaView({
 
   return (
     <div className="space-y-6" id="program-kerja-container">
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          id="program-kerja-toast"
+          className={`fixed bottom-5 right-5 z-50 max-w-sm w-full sm:w-auto flex items-start gap-3 px-4 py-3 rounded-xl shadow-lg border animate-fade-in ${
+            toast.type === 'success'
+              ? 'bg-emerald-600 text-white border-emerald-500'
+              : 'bg-rose-600 text-white border-rose-500'
+          }`}
+          role="status"
+          aria-live="polite"
+        >
+          {toast.type === 'success' ? (
+            <CheckCircle2 className="h-5 w-5 shrink-0 mt-0.5 text-emerald-100" />
+          ) : (
+            <AlertCircle className="h-5 w-5 shrink-0 mt-0.5 text-rose-100" />
+          )}
+          <div className="flex-1 min-w-0">
+            <p className="text-xs font-bold leading-snug">{toast.message}</p>
+            {toast.detail && (
+              <p className="text-[10px] opacity-90 mt-0.5 leading-snug">{toast.detail}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="p-0.5 rounded hover:bg-white/15 transition-colors cursor-pointer"
+            title="Tutup Notifikasi"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Header Panel */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs" id="program-kerja-header">
         <div>
@@ -261,81 +549,83 @@ export default function ProgramKerjaView({
         </div>
       </div>
 
-      {/* Main Grid View */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6" id="program-main-grid">
-        {/* Master Program List Table / Cards - Spans 2 cols */}
-        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden" id="program-list-card">
-          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/40">
-            <h3 className="font-bold text-sm text-slate-800">Master Daftar Program Kerja ({filteredPrograms.length})</h3>
-            <span className="text-[10px] text-slate-400 font-semibold uppercase">Klik baris untuk interaksi / bukti fisik</span>
+      {/* Main Layout: Left Compact Table (70%+) + Right On-Demand Panel (max 30%) */}
+      <div className="flex flex-col lg:flex-row gap-4 items-start" id="program-main-grid">
+        {/* Master Program List Table */}
+        <div className="w-full lg:flex-1 min-w-0 bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden" id="program-list-card">
+          <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/40">
+            <h3 className="font-bold text-xs text-slate-800">Master Daftar Program Kerja ({filteredPrograms.length})</h3>
+            <span className="text-[10px] text-slate-400 font-semibold hidden sm:inline">Klik baris untuk detail</span>
           </div>
 
-          <div className="p-0 overflow-x-auto">
+          <div className="overflow-x-auto">
             {filteredPrograms.length === 0 ? (
-              <div className="p-12 text-center text-slate-500">
-                <HelpCircle className="h-10 w-10 text-slate-300 mx-auto mb-2" />
+              <div className="p-10 text-center text-slate-500">
+                <HelpCircle className="h-9 w-9 text-slate-300 mx-auto mb-2" />
                 <p className="text-xs font-bold text-slate-700">Tidak ada program kerja ditemukan</p>
                 <p className="text-[10px] text-slate-400 mt-0.5">Sesuaikan filter atau tambahkan program kerja baru.</p>
               </div>
             ) : (
-              <table className="w-full text-left border-collapse">
+              <table className="w-full text-left border-collapse table-fixed min-w-[700px]" id="program-kerja-table">
                 <thead>
-                  <tr className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase bg-slate-50/20">
-                    <th className="py-3 px-5">Detail Program</th>
-                    <th className="py-3 px-3">PJ & Target</th>
-                    <th className="py-3 px-3 text-center">Semester</th>
-                    <th className="py-3 px-3 text-center">Status</th>
-                    <th className="py-3 px-5 text-right">Aksi</th>
+                  <tr className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase bg-slate-50/30">
+                    <th className="py-2 px-3 w-[33%]">Program</th>
+                    <th className="py-2 px-2.5 w-[23%]">PJ &amp; Target</th>
+                    <th className="py-2 px-1.5 w-[9%] text-center">Semester</th>
+                    <th className="py-2 px-1.5 w-[11%] text-center">Status</th>
+                    <th className="py-2 px-3 w-[24%] text-right">Aksi</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-xs text-slate-600">
+                <tbody className="divide-y divide-slate-100 text-[11px] text-slate-600">
                   {filteredPrograms.map((p) => {
-                    const isSelected = selectedProgram?.id === p.id;
+                    const isSelected = activeSelectedProgram?.id === p.id;
+                    const pjTargetText = `${p.tanggungJawab}${p.targetWaktu ? ` • ${p.targetWaktu}` : ''}`;
                     return (
                       <tr 
                         key={p.id} 
-                        onClick={() => setSelectedProgram(p)}
-                        className={`hover:bg-slate-50/80 cursor-pointer transition-colors ${isSelected ? 'bg-indigo-50/50' : ''}`}
+                        onClick={() => selectProgramRow(p)}
+                        className={`hover:bg-slate-50/80 cursor-pointer transition-colors ${isSelected ? 'bg-indigo-50/60' : ''}`}
                       >
-                        <td className="py-4 px-5">
-                          <p className="font-bold text-slate-700 leading-snug">{p.program}</p>
-                          {p.evidenceName ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] text-emerald-600 bg-emerald-50 font-medium px-2 py-0.5 rounded border border-emerald-100/50 mt-1">
-                              <FileCheck className="h-3 w-3" />
-                              Bukti: {p.evidenceName}
-                            </span>
-                          ) : (
-                            <span className="inline-block text-[10px] text-slate-400 mt-1">Belum ada bukti fisik diunggah</span>
-                          )}
-                        </td>
-                        <td className="py-4 px-3">
-                          <p className="font-medium text-slate-600">{p.tanggungJawab}</p>
-                          <p className="text-[10px] text-slate-400 font-medium mt-0.5 flex items-center gap-1">
-                            <CalendarDays className="h-3 w-3 text-indigo-400" />
-                            {p.targetWaktu}
+                        <td className="py-2 px-3 align-middle">
+                          <p
+                            className="font-semibold text-slate-700 leading-snug line-clamp-2"
+                            title={p.program}
+                          >
+                            {p.program}
                           </p>
                         </td>
-                        <td className="py-4 px-3 text-center">
-                          <span className={`inline-block font-semibold px-2 py-0.5 rounded text-[10px] ${
+                        <td className="py-2 px-2.5 align-middle">
+                          <p
+                            className="font-medium text-slate-600 truncate whitespace-nowrap"
+                            title={pjTargetText}
+                          >
+                            {p.tanggungJawab}
+                            {p.targetWaktu && (
+                              <span className="text-slate-400 font-normal"> • {p.targetWaktu}</span>
+                            )}
+                          </p>
+                        </td>
+                        <td className="py-2 px-1.5 text-center align-middle whitespace-nowrap">
+                          <span className={`inline-block font-semibold px-1.5 py-0.5 rounded text-[10px] ${
                             p.semester === 1 ? 'bg-blue-50 text-blue-700 border border-blue-100' : 'bg-purple-50 text-purple-700 border border-purple-100'
                           }`}>
-                            Smtr {p.semester}
+                            Smt {p.semester}
                           </span>
                         </td>
-                        <td className="py-4 px-3 text-center">
-                          <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase border ${
+                        <td className="py-2 px-1.5 text-center align-middle whitespace-nowrap">
+                          <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase border ${
                             p.status === 'Selesai' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
                             p.status === 'Sedang' ? 'bg-indigo-50 text-indigo-700 border-indigo-200' :
                             'bg-slate-50 text-slate-600 border-slate-200'
                           }`}>
-                            {p.status === 'Selesai' && <CheckCircle2 className="h-3 w-3 text-emerald-500 shrink-0" />}
-                            {p.status === 'Sedang' && <Clock className="h-3 w-3 text-indigo-500 shrink-0" />}
-                            {p.status === 'Belum' && <HelpCircle className="h-3 w-3 text-slate-400 shrink-0" />}
+                            {p.status === 'Selesai' && <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500 shrink-0" />}
+                            {p.status === 'Sedang' && <Clock className="h-2.5 w-2.5 text-indigo-500 shrink-0" />}
+                            {p.status === 'Belum' && <HelpCircle className="h-2.5 w-2.5 text-slate-400 shrink-0" />}
                             {p.status}
                           </span>
                         </td>
-                        <td className="py-4 px-5 text-right" onClick={(e) => e.stopPropagation()}>
-                          <div className="flex items-center justify-end gap-2">
+                        <td className="py-2 px-3 text-right align-middle whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center justify-end gap-1">
                             <select 
                               value={p.status}
                               onChange={(e) => {
@@ -345,19 +635,32 @@ export default function ProgramKerjaView({
                                   setSelectedProgram({ ...selectedProgram, status: newStat });
                                 }
                               }}
-                              className="text-[10px] font-semibold bg-slate-50 hover:bg-slate-100 border border-slate-200 p-1.5 rounded cursor-pointer outline-none focus:border-indigo-500"
+                              className="text-[10px] font-semibold bg-slate-50 hover:bg-slate-100 border border-slate-200 px-1.5 py-1 rounded cursor-pointer outline-none focus:border-indigo-500"
                             >
                               <option value="Belum">Belum</option>
                               <option value="Sedang">Sedang</option>
                               <option value="Selesai">Selesai</option>
                             </select>
+
+                            <button
+                              type="button"
+                              id={`btn-edit-program-${p.id}`}
+                              onClick={() => openEditModal(p)}
+                              className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-indigo-50 transition-colors cursor-pointer"
+                              title="Edit Program"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
                             
                             {onDeleteProgram && (
                               <button 
                                 onClick={() => {
                                   if (confirm('Yakin ingin menghapus program kerja ini?')) {
                                     onDeleteProgram(p.id);
-                                    if (selectedProgram?.id === p.id) setSelectedProgram(null);
+                                    if (selectedProgram?.id === p.id) {
+                                      setSelectedProgram(null);
+                                      setIsPanelEditing(false);
+                                    }
                                   }
                                 }}
                                 className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors"
@@ -377,31 +680,214 @@ export default function ProgramKerjaView({
           </div>
         </div>
 
-        {/* Tracker & Evidence Panel (Dynamic Detail Panel for Selected Program) - Spans 1 col */}
-        <div className="lg:col-span-1" id="tracker-evidence-sidebar">
-          {selectedProgram ? (
-            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-5 sticky top-6" id="evidence-upload-panel">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        {/* Tracker & Evidence Panel (On-Demand, max 30% width) */}
+        <div className="w-full lg:w-[29%] lg:max-w-[30%] shrink-0" id="tracker-evidence-sidebar">
+          {activeSelectedProgram ? (
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 space-y-4 sticky top-6" id="evidence-upload-panel">
+              <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
                 <div className="flex items-center gap-1.5 text-slate-800">
-                  <FileText className="h-4.5 w-4.5 text-indigo-500" />
-                  <span className="font-bold text-xs">Detail & Bukti Fisik</span>
+                  <FileText className="h-4 w-4 text-indigo-500 shrink-0" />
+                  <span className="font-bold text-xs">Pelacak Bukti Fisik</span>
                 </div>
                 <button 
-                  onClick={() => setSelectedProgram(null)}
-                  className="p-1 text-slate-400 hover:text-slate-600 rounded-full hover:bg-slate-100 transition-colors"
+                  type="button"
+                  onClick={() => {
+                    setSelectedProgram(null);
+                    setIsPanelEditing(false);
+                    setPanelEditError(null);
+                  }}
+                  className="p-1 text-slate-400 hover:text-slate-600 rounded-full hover:bg-slate-100 transition-colors cursor-pointer"
+                  title="Tutup Panel"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              {/* Program Name */}
-              <div className="space-y-1">
-                <span className="inline-block text-[9px] bg-slate-100 text-slate-600 font-bold px-2 py-0.5 rounded uppercase tracking-wider">
-                  Semester {selectedProgram.semester}
-                </span>
-                <h4 className="font-bold text-xs text-slate-800 leading-relaxed">{selectedProgram.program}</h4>
-                <p className="text-[10px] text-slate-400">PJ: {selectedProgram.tanggungJawab} • Target: {selectedProgram.targetWaktu}</p>
-              </div>
+              {/* Detail View or Inline Edit Detail Form */}
+              {isPanelEditing ? (
+                <form onSubmit={handlePanelEditSubmit} noValidate className="space-y-3" id="panel-edit-detail-form">
+                  <div className="flex items-center justify-between">
+                    <p className="text-[10px] font-bold text-indigo-600 uppercase tracking-wider">Edit Detail Program</p>
+                    <span className="text-[9px] font-mono text-slate-400">ID: {activeSelectedProgram.id}</span>
+                  </div>
+
+                  {panelEditError && (
+                    <div
+                      className="flex items-start gap-2 p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-[11px] text-rose-700"
+                      role="alert"
+                    >
+                      <AlertCircle className="h-3.5 w-3.5 text-rose-500 shrink-0 mt-0.5" />
+                      <p className="font-medium leading-snug">{panelEditError}</p>
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <label htmlFor="panel-edit-nama" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                      Nama Program <span className="text-rose-500">*</span>
+                    </label>
+                    <textarea
+                      id="panel-edit-nama"
+                      rows={2}
+                      value={panelEditNama}
+                      onChange={(e) => {
+                        setPanelEditNama(e.target.value);
+                        if (panelEditError) setPanelEditError(null);
+                      }}
+                      className={`w-full text-xs p-2 bg-slate-50 border rounded-lg outline-none resize-none transition-all ${
+                        panelEditError && !panelEditNama.trim()
+                          ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                          : 'border-slate-200 focus:border-indigo-500 focus:bg-white'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label htmlFor="panel-edit-pj" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                        Penanggung Jawab
+                      </label>
+                      <input
+                        id="panel-edit-pj"
+                        type="text"
+                        value={panelEditPJ}
+                        onChange={(e) => setPanelEditPJ(e.target.value)}
+                        className="w-full text-xs p-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="panel-edit-target" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                        Target Waktu
+                      </label>
+                      <input
+                        id="panel-edit-target"
+                        type="text"
+                        value={panelEditTarget}
+                        onChange={(e) => setPanelEditTarget(e.target.value)}
+                        className="w-full text-xs p-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label htmlFor="panel-edit-semester" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                        Semester
+                      </label>
+                      <select
+                        id="panel-edit-semester"
+                        value={panelEditSemester}
+                        onChange={(e) => setPanelEditSemester(e.target.value as '1' | '2')}
+                        className="w-full text-xs p-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 rounded-lg outline-none cursor-pointer"
+                      >
+                        <option value="1">Smt 1 (Ganjil)</option>
+                        <option value="2">Smt 2 (Genap)</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="panel-edit-tahun" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                        Tahun
+                      </label>
+                      <input
+                        id="panel-edit-tahun"
+                        type="text"
+                        placeholder="2026"
+                        value={panelEditTahun}
+                        onChange={(e) => setPanelEditTahun(e.target.value)}
+                        className="w-full text-xs p-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="panel-edit-deskripsi" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                      Deskripsi
+                    </label>
+                    <textarea
+                      id="panel-edit-deskripsi"
+                      rows={3}
+                      placeholder="Deskripsi kegiatan atau rincian pelaksanaan..."
+                      value={panelEditDeskripsi}
+                      onChange={(e) => setPanelEditDeskripsi(e.target.value)}
+                      className="w-full text-xs p-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg outline-none resize-none"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={cancelPanelEdit}
+                      disabled={isSavingPanelEdit}
+                      className="px-3 py-1.5 text-[11px] font-bold text-slate-500 hover:bg-slate-100 rounded-lg border border-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      id="btn-panel-simpan-perubahan"
+                      disabled={isSavingPanelEdit}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      {isSavingPanelEdit && <Loader2 className="h-3 w-3 animate-spin" />}
+                      {isSavingPanelEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className={`inline-block text-[9px] font-bold px-2 py-0.5 rounded uppercase tracking-wider ${
+                        activeSelectedProgram.semester === 1
+                          ? 'bg-blue-50 text-blue-700 border border-blue-100'
+                          : 'bg-purple-50 text-purple-700 border border-purple-100'
+                      }`}>
+                        Smt {activeSelectedProgram.semester}
+                      </span>
+                      <span className="inline-block text-[9px] bg-slate-100 text-slate-600 font-bold px-2 py-0.5 rounded uppercase tracking-wider">
+                        Tahun {activeSelectedProgram.tahun || extractYear(activeSelectedProgram.targetWaktu)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      id="btn-panel-edit-detail"
+                      onClick={() => openPanelEdit(activeSelectedProgram)}
+                      className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg border border-indigo-200/70 transition-colors cursor-pointer shrink-0"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Edit Detail
+                    </button>
+                  </div>
+
+                  <h4 className="font-bold text-xs text-slate-800 leading-relaxed">
+                    {activeSelectedProgram.program}
+                  </h4>
+
+                  <div className="grid grid-cols-1 gap-1.5 text-[11px] bg-slate-50/80 border border-slate-100 rounded-xl p-2.5">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 font-semibold shrink-0">Penanggung Jawab</span>
+                      <span className="text-slate-700 font-medium text-right">{activeSelectedProgram.tanggungJawab}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400 font-semibold shrink-0">Target Waktu</span>
+                      <span className="text-slate-700 font-medium text-right">{activeSelectedProgram.targetWaktu}</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Deskripsi</p>
+                    <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-100 rounded-lg p-2.5 leading-relaxed">
+                      {activeSelectedProgram.deskripsi || activeSelectedProgram.notes || 'Belum ada deskripsi untuk program kerja ini.'}
+                    </p>
+                  </div>
+
+                  {activeSelectedProgram.updated_at && (
+                    <p className="text-[9px] text-slate-400">
+                      Terakhir diperbarui: {formatUpdatedAt(activeSelectedProgram.updated_at)}
+                      {activeSelectedProgram.updated_by ? ` oleh ${activeSelectedProgram.updated_by}` : ''}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Status Indicator */}
               <div className="bg-slate-50 border border-slate-100 rounded-xl p-3 space-y-2">
@@ -411,12 +897,13 @@ export default function ProgramKerjaView({
                     {(['Belum', 'Sedang', 'Selesai'] as ProgramKerja['status'][]).map((st) => (
                       <button
                         key={st}
+                        type="button"
                         onClick={() => {
-                          onUpdateProgramStatus(selectedProgram.id, st);
-                          setSelectedProgram({ ...selectedProgram, status: st });
+                          onUpdateProgramStatus(activeSelectedProgram.id, st);
+                          setSelectedProgram({ ...activeSelectedProgram, status: st });
                         }}
-                        className={`py-1 text-[10px] font-bold rounded text-center transition-colors ${
-                          selectedProgram.status === st 
+                        className={`py-1 text-[10px] font-bold rounded text-center transition-colors cursor-pointer ${
+                          activeSelectedProgram.status === st 
                             ? st === 'Selesai' ? 'bg-emerald-600 text-white' : st === 'Sedang' ? 'bg-indigo-600 text-white' : 'bg-rose-500 text-white'
                             : 'text-slate-500 hover:bg-slate-100'
                         }`}
@@ -428,57 +915,80 @@ export default function ProgramKerjaView({
                 </div>
               </div>
 
-              {/* Evidence Drag-and-drop file uploader */}
+              {/* Evidence Drag-and-drop file uploader & File List */}
               <div className="space-y-2">
-                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Bukti Pelaksanaan (Evidence)</p>
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Daftar Bukti Fisik / File</p>
                 
-                {selectedProgram.evidenceName ? (
+                {(activeSelectedProgram.evidenceName || activeSelectedProgram.evidenceUrl) ? (
                   <div className="bg-emerald-50/50 border border-emerald-200 rounded-xl p-3.5 text-center flex flex-col items-center justify-center space-y-2">
-                    <FileCheck className="h-8 w-8 text-emerald-500" />
-                    <div>
-                      <p className="text-xs font-bold text-emerald-950 truncate max-w-[200px]">{selectedProgram.evidenceName}</p>
-                      <p className="text-[10px] text-emerald-600/80 font-medium">Ukuran: {selectedProgram.evidenceSize} • Diunggah: {selectedProgram.evidenceDate}</p>
+                    <FileCheck className="h-7 w-7 text-emerald-500" />
+                    <div className="w-full">
+                      <p className="text-xs font-bold text-emerald-950 truncate" title={activeSelectedProgram.evidenceName || activeSelectedProgram.evidenceUrl}>
+                        {activeSelectedProgram.evidenceName || 'Dokumen Link Bukti Fisik'}
+                      </p>
+                      {(activeSelectedProgram.evidenceSize || activeSelectedProgram.evidenceDate) && (
+                        <p className="text-[10px] text-emerald-600/80 font-medium">
+                          {activeSelectedProgram.evidenceSize ? `Ukuran: ${activeSelectedProgram.evidenceSize}` : ''}
+                          {activeSelectedProgram.evidenceSize && activeSelectedProgram.evidenceDate ? ' • ' : ''}
+                          {activeSelectedProgram.evidenceDate ? `Diunggah: ${activeSelectedProgram.evidenceDate}` : ''}
+                        </p>
+                      )}
                     </div>
-                    <button
-                      onClick={() => {
-                        // Reset file input
-                        onUploadEvidence(selectedProgram.id, { name: '', size: '', date: '' });
-                        setSelectedProgram({
-                          ...selectedProgram,
-                          evidenceName: undefined,
-                          evidenceSize: undefined,
-                          evidenceDate: undefined
-                        });
-                      }}
-                      className="text-[10px] text-rose-600 hover:text-rose-700 font-bold bg-white hover:bg-rose-50 border border-rose-200 px-3 py-1 rounded transition-colors"
-                    >
-                      Hapus Bukti Fisik
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {activeSelectedProgram.evidenceUrl && isSafeUrl(activeSelectedProgram.evidenceUrl) && (
+                        <a
+                          href={activeSelectedProgram.evidenceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-200 px-3 py-1 rounded transition-colors"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          Buka Link File
+                        </a>
+                      )}
+                      {activeSelectedProgram.evidenceName && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUploadEvidence(activeSelectedProgram.id, { name: '', size: '', date: '' });
+                            setSelectedProgram({
+                              ...activeSelectedProgram,
+                              evidenceName: undefined,
+                              evidenceSize: undefined,
+                              evidenceDate: undefined
+                            });
+                          }}
+                          className="text-[10px] text-rose-600 hover:text-rose-700 font-bold bg-white hover:bg-rose-50 border border-rose-200 px-3 py-1 rounded transition-colors cursor-pointer"
+                        >
+                          Hapus Bukti Fisik
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <div 
-                    onDragOver={(e) => handleDragOver(e, selectedProgram.id)}
+                    onDragOver={(e) => handleDragOver(e, activeSelectedProgram.id)}
                     onDragLeave={handleDragLeave}
-                    onDrop={(e) => handleDrop(e, selectedProgram.id)}
-                    className={`border-2 border-dashed rounded-xl p-6 text-center transition-all ${
-                      dragOverId === selectedProgram.id 
+                    onDrop={(e) => handleDrop(e, activeSelectedProgram.id)}
+                    className={`border-2 border-dashed rounded-xl p-5 text-center transition-all ${
+                      dragOverId === activeSelectedProgram.id 
                         ? 'border-indigo-500 bg-indigo-50/40 scale-98 shadow-inner' 
                         : 'border-slate-300 hover:border-indigo-400 bg-slate-50/30'
                     }`}
                   >
-                    <Upload className="h-6 w-6 text-slate-400 mx-auto mb-2" />
-                    <p className="text-[11px] font-bold text-slate-600">Drag & Drop Bukti Fisik</p>
-                    <p className="text-[9px] text-slate-400 mt-0.5 mb-3.5">Mendukung Gambar, Notulen, SK (Maks 10MB)</p>
+                    <Upload className="h-5 w-5 text-slate-400 mx-auto mb-1.5" />
+                    <p className="text-[11px] font-bold text-slate-600">Drag &amp; Drop Bukti Fisik</p>
+                    <p className="text-[9px] text-slate-400 mt-0.5 mb-3">Mendukung Gambar, Notulen, SK (Maks 10MB)</p>
                     
                     <input 
                       type="file" 
-                      id={`sidebar-file-upload-${selectedProgram.id}`} 
+                      id={`sidebar-file-upload-${activeSelectedProgram.id}`} 
                       ref={fileInputRef}
-                      onChange={(e) => handleFileSelect(e, selectedProgram.id)}
+                      onChange={(e) => handleFileSelect(e, activeSelectedProgram.id)}
                       className="hidden" 
                     />
                     <label 
-                      htmlFor={`sidebar-file-upload-${selectedProgram.id}`}
+                      htmlFor={`sidebar-file-upload-${activeSelectedProgram.id}`}
                       className="inline-block text-[10px] text-indigo-600 hover:text-indigo-700 font-bold bg-white hover:bg-indigo-50 border border-indigo-200 shadow-xs px-3 py-1.5 rounded-lg transition-colors cursor-pointer select-none"
                     >
                       Pilih Dokumen File
@@ -488,25 +998,30 @@ export default function ProgramKerjaView({
               </div>
 
               {/* Notes Input */}
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Catatan Evaluasi / Hambatan</p>
                 <textarea
-                  value={selectedProgram.notes || ''}
+                  value={activeSelectedProgram.notes || ''}
                   onChange={(e) => {
-                    onUpdateProgramNotes(selectedProgram.id, e.target.value);
-                    setSelectedProgram({ ...selectedProgram, notes: e.target.value });
+                    onUpdateProgramNotes(activeSelectedProgram.id, e.target.value);
+                    setSelectedProgram({ ...activeSelectedProgram, notes: e.target.value });
                   }}
                   placeholder="Tambahkan catatan kelancaran program atau hambatan di sini..."
-                  rows={3}
-                  className="w-full text-xs p-2.5 bg-slate-50 hover:bg-slate-50 border border-slate-200 hover:border-slate-300 focus:border-indigo-500 focus:bg-white rounded-lg transition-all outline-none resize-none"
+                  rows={2}
+                  className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 hover:border-slate-300 focus:border-indigo-500 focus:bg-white rounded-lg transition-all outline-none resize-none"
                 />
               </div>
             </div>
           ) : (
-            <div className="bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200 p-8 text-center text-slate-500 sticky top-6">
-              <FileText className="h-8 w-8 text-slate-300 mx-auto mb-2" />
-              <p className="text-xs font-bold text-slate-600">Pelacak Bukti Fisik</p>
-              <p className="text-[10px] text-slate-400 mt-0.5">Pilih program kerja dari daftar sebelah kiri untuk mengunggah bukti fisik (foto, notulen, SK) serta melacak detail kelancarannya.</p>
+            <div
+              id="tracker-empty-placeholder"
+              className="bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200 h-[136px] min-h-[120px] max-h-[150px] px-4 py-3 flex flex-col items-center justify-center text-center text-slate-500"
+            >
+              <FileText className="h-6 w-6 text-slate-300 mb-1.5 shrink-0" />
+              <p className="text-[11px] font-bold text-slate-600 leading-tight">Pelacak Bukti Fisik</p>
+              <p className="text-[10px] text-slate-400 mt-1 leading-snug max-w-[230px]">
+                Klik salah satu program untuk melihat detail dan bukti fisik.
+              </p>
             </div>
           )}
         </div>
@@ -733,6 +1248,207 @@ export default function ProgramKerjaView({
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-md shadow-emerald-600/10 transition-all"
                 >
                   Simpan Program
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT PROGRAM MODAL */}
+      {editingProgram && (
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 backdrop-blur-xs flex justify-center items-center p-4"
+          id="edit-program-modal"
+          onClick={closeEditModal}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl max-w-lg w-full overflow-hidden border border-slate-200 animate-fade-in my-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <Pencil className="h-4 w-4 text-indigo-600" />
+                <div>
+                  <h3 className="font-bold text-sm text-slate-800 leading-none">Edit Program Kerja</h3>
+                  <p className="text-[10px] text-slate-400 mt-1 font-mono">ID Baris: {editingProgram.id}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeEditModal}
+                disabled={isSavingEdit}
+                className="p-1 hover:bg-slate-200 rounded-full text-slate-400 hover:text-slate-600 transition-colors cursor-pointer disabled:opacity-50"
+                title="Tutup"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleEditSubmit} noValidate className="p-5 space-y-4">
+              {editError && (
+                <div
+                  id="edit-program-error"
+                  className="flex items-start gap-2 p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700"
+                  role="alert"
+                >
+                  <AlertCircle className="h-4 w-4 text-rose-500 shrink-0 mt-0.5" />
+                  <p className="font-medium leading-snug">{editError}</p>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label htmlFor="edit-nama-program" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                  Nama Program <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="edit-nama-program"
+                  type="text"
+                  placeholder="Contoh: Pelaksanaan Asesmen Akhir Semester"
+                  value={editNama}
+                  onChange={(e) => {
+                    setEditNama(e.target.value);
+                    if (editError) setEditError(null);
+                  }}
+                  className={`w-full text-xs p-2.5 bg-slate-50 border rounded-lg outline-none transition-all ${
+                    editError && !editNama.trim()
+                      ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                      : 'border-slate-200 focus:border-indigo-500 focus:bg-white'
+                  }`}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label htmlFor="edit-pj-program" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    Penanggung Jawab (PJ)
+                  </label>
+                  <input
+                    id="edit-pj-program"
+                    type="text"
+                    placeholder="Contoh: Wakasek Kurikulum"
+                    value={editPJ}
+                    onChange={(e) => setEditPJ(e.target.value)}
+                    className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg outline-none transition-all"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="edit-target-program" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    Target Waktu
+                  </label>
+                  <input
+                    id="edit-target-program"
+                    type="text"
+                    placeholder="Contoh: September 2026"
+                    value={editTarget}
+                    onChange={(e) => setEditTarget(e.target.value)}
+                    className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg outline-none transition-all"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label htmlFor="edit-semester-program" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    Semester
+                  </label>
+                  <select
+                    id="edit-semester-program"
+                    value={editSemester}
+                    onChange={(e) => setEditSemester(e.target.value as '1' | '2')}
+                    className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 focus:border-indigo-500 rounded-lg outline-none cursor-pointer"
+                  >
+                    <option value="1">Smt 1 (Ganjil)</option>
+                    <option value="2">Smt 2 (Genap)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="edit-tahun-program" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    Tahun
+                  </label>
+                  <input
+                    id="edit-tahun-program"
+                    type="text"
+                    placeholder="Contoh: 2026"
+                    value={editTahun}
+                    onChange={(e) => setEditTahun(e.target.value)}
+                    className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg outline-none transition-all"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="edit-deskripsi-program" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                  Deskripsi (Opsional)
+                </label>
+                <textarea
+                  id="edit-deskripsi-program"
+                  placeholder="Deskripsi kegiatan, catatan pelaksanaan, atau hambatan..."
+                  rows={3}
+                  value={editDeskripsi}
+                  onChange={(e) => setEditDeskripsi(e.target.value)}
+                  className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg outline-none resize-none transition-all"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label htmlFor="edit-bukti-nama" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    Bukti Fisik (Nama File)
+                  </label>
+                  <input
+                    id="edit-bukti-nama"
+                    type="text"
+                    placeholder="Contoh: SK_KOSP_2026.pdf"
+                    value={editEvidenceName}
+                    onChange={(e) => setEditEvidenceName(e.target.value)}
+                    className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg outline-none transition-all"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="edit-bukti-url" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    Link File Bukti (Opsional)
+                  </label>
+                  <input
+                    id="edit-bukti-url"
+                    type="url"
+                    placeholder="https://drive.google.com/..."
+                    value={editEvidenceUrl}
+                    onChange={(e) => setEditEvidenceUrl(e.target.value)}
+                    className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg outline-none transition-all"
+                  />
+                </div>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200/70 rounded-lg px-3 py-2 text-[10px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Diperbarui oleh: <strong className="text-slate-700">{currentUserName}</strong>
+                </span>
+                {editingProgram.updated_at && (
+                  <span>Sebelumnya: {formatUpdatedAt(editingProgram.updated_at)}</span>
+                )}
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={closeEditModal}
+                  disabled={isSavingEdit}
+                  className="px-4 py-2 hover:bg-slate-100 text-slate-500 text-xs font-bold rounded-xl border border-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingEdit}
+                  id="btn-simpan-edit-program"
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-md shadow-indigo-600/15 transition-all cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingEdit && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {isSavingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
                 </button>
               </div>
             </form>

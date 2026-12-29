@@ -1,10 +1,11 @@
-import { SiswaNilai, JurnalMengajarHarian } from '../types';
+import { SiswaNilai, JurnalMengajarHarian, ProgramKerja } from '../types';
 import { normalizeMapel } from './googleDriveApi';
 import { recalculateSiswaNilaiList } from './gradeCalculator';
 
 // Default Spreadsheet ID provided by user
 export const DEFAULT_SPREADSHEET_ID = '1khEqfRH_nulcMllKz45oA5-sEEAWN-KjXZP538tC3Sg';
 export const DEFAULT_SHEET_NAME = 'NILAI';
+export const DEFAULT_PROGRAM_SHEET_NAME = 'PROGRAM KERJA';
 
 /**
  * Parses CSV text to student grades records with support for both:
@@ -375,6 +376,98 @@ function doPost(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
     
+    // Action: Update existing Program Kerja row by id_program (NEVER append a new row)
+    if (action === 'update_program' && json.record) {
+      var targetId = String(json.id_program || json.id || json.record.id || '').trim();
+      if (!targetId) {
+        return ContentService.createTextOutput(JSON.stringify({
+          status: 'error',
+          message: 'id_program wajib dikirim untuk memperbarui baris.'
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
+
+      var progSheetName = json.sheetName || "${DEFAULT_PROGRAM_SHEET_NAME}";
+      var progSheet = SpreadsheetApp.openById("${spreadsheetId}").getSheetByName(progSheetName);
+      if (!progSheet) {
+        return ContentService.createTextOutput(JSON.stringify({
+          status: 'error',
+          message: 'Sheet ' + progSheetName + ' tidak ditemukan.'
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
+
+      var data = progSheet.getDataRange().getValues();
+      if (data.length < 2) {
+        return ContentService.createTextOutput(JSON.stringify({
+          status: 'error',
+          message: 'Data program kerja di sheet masih kosong.'
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
+
+      var headers = data[0].map(function(h) { return String(h || '').trim().toLowerCase(); });
+      var idColIdx = headers.indexOf('id_program');
+      if (idColIdx === -1) idColIdx = headers.indexOf('id');
+      if (idColIdx === -1) idColIdx = 0;
+
+      var matchedRowIndex = -1; // 1-based sheet row
+      for (var rIdx = 1; rIdx < data.length; rIdx++) {
+        if (String(data[rIdx][idColIdx] || '').trim() === targetId) {
+          matchedRowIndex = rIdx + 1;
+          break;
+        }
+      }
+
+      if (matchedRowIndex === -1) {
+        return ContentService.createTextOutput(JSON.stringify({
+          status: 'error',
+          message: 'Baris dengan id_program ' + targetId + ' tidak ditemukan (tidak menambahkan baris baru).'
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
+
+      var rec = json.record;
+      var colValues = {
+        id_program: targetId,
+        id: targetId,
+        program: rec.program || '',
+        tanggung_jawab: rec.tanggungJawab || '',
+        pj: rec.tanggungJawab || '',
+        target_waktu: rec.targetWaktu || '',
+        target: rec.targetWaktu || '',
+        semester: rec.semester || 1,
+        tahun: rec.tahun || '',
+        status: rec.status || 'Belum',
+        deskripsi: rec.deskripsi || '',
+        notes: rec.notes || '',
+        bukti_fisik: rec.evidenceName || '',
+        link_file: rec.evidenceUrl || '',
+        evidence_name: rec.evidenceName || '',
+        evidence_url: rec.evidenceUrl || '',
+        updated_at: rec.updated_at || new Date().toISOString(),
+        updated_by: rec.updated_by || 'System'
+      };
+
+      // Ensure updated_at and updated_by columns exist
+      var requiredAuditCols = ['updated_at', 'updated_by'];
+      requiredAuditCols.forEach(function(colName) {
+        if (headers.indexOf(colName) === -1) {
+          headers.push(colName);
+          progSheet.getRange(1, headers.length).setValue(colName);
+        }
+      });
+
+      headers.forEach(function(h, cIdx) {
+        if (Object.prototype.hasOwnProperty.call(colValues, h)) {
+          progSheet.getRange(matchedRowIndex, cIdx + 1).setValue(colValues[h]);
+        }
+      });
+
+      return ContentService.createTextOutput(JSON.stringify({
+        status: 'success',
+        row: matchedRowIndex,
+        id_program: targetId,
+        message: 'Program kerja berhasil diperbarui pada baris ' + matchedRowIndex
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+    
     return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: 'Action tidak didukung' }))
       .setMimeType(ContentService.MimeType.JSON);
       
@@ -501,5 +594,252 @@ export async function syncToGoogleSheetHook(webhookUrl: string, records: SiswaNi
     console.error('Webhook sync failed:', error);
     throw error;
   }
+}
+
+export interface ProgramSheetUpdateResult {
+  synced: boolean;
+  mode: 'webhook' | 'sheets_api' | 'local';
+  message?: string;
+  error?: string;
+}
+
+function columnIndexToLetter(colIndexZeroBased: number): string {
+  let letter = '';
+  let num = colIndexZeroBased;
+  while (num >= 0) {
+    letter = String.fromCharCode((num % 26) + 65) + letter;
+    num = Math.floor(num / 26) - 1;
+  }
+  return letter;
+}
+
+/**
+ * Updates an existing Program Kerja row in Google Sheets strictly by id / id_program.
+ * NEVER appends a new row when updating.
+ */
+export async function updateProgramInGoogleSheet(params: {
+  program: ProgramKerja;
+  webhookUrl?: string;
+  spreadsheetId?: string;
+  accessToken?: string | null;
+  sheetName?: string;
+}): Promise<ProgramSheetUpdateResult> {
+  const {
+    program,
+    webhookUrl = '',
+    spreadsheetId = DEFAULT_SPREADSHEET_ID,
+    accessToken = null,
+    sheetName = DEFAULT_PROGRAM_SHEET_NAME
+  } = params;
+
+  const targetId = String(program.id || '').trim();
+  if (!targetId) {
+    return {
+      synced: false,
+      mode: 'local',
+      error: 'ID program tidak valid sehingga tidak dapat memperbarui baris di Google Sheets.'
+    };
+  }
+
+  // 1. Prefer Google Apps Script Webhook if configured
+  if (webhookUrl && webhookUrl.trim().startsWith('http')) {
+    try {
+      const response = await fetch(webhookUrl.trim(), {
+        method: 'POST',
+        mode: 'cors',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_program',
+          id_program: targetId,
+          id: targetId,
+          sheetName,
+          record: program
+        })
+      });
+
+      if (!response.ok) {
+        return {
+          synced: false,
+          mode: 'webhook',
+          error: `Webhook Google Sheets merespons status ${response.status}.`
+        };
+      }
+
+      const resJson = await response.json();
+      if (resJson.status === 'success') {
+        return {
+          synced: true,
+          mode: 'webhook',
+          message: resJson.message || 'Baris program kerja berhasil diperbarui di Google Sheets.'
+        };
+      }
+
+      return {
+        synced: false,
+        mode: 'webhook',
+        error: resJson.message || resJson.error || 'Gagal memperbarui baris di Google Sheets.'
+      };
+    } catch (err: any) {
+      console.warn('Program Kerja webhook update failed:', err);
+      return {
+        synced: false,
+        mode: 'webhook',
+        error: err?.message || 'Koneksi ke webhook Google Sheets gagal.'
+      };
+    }
+  }
+
+  // 2. Fallback to Google Sheets REST API v4 if authenticated with Google Drive token
+  if (accessToken && spreadsheetId.trim()) {
+    try {
+      const encodedRange = encodeURIComponent(`'${sheetName}'!A:Z`);
+      const getUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId.trim()}/values/${encodedRange}`;
+      const getRes = await fetch(getUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+
+      if (!getRes.ok) {
+        // Sheet tab may not exist yet; do NOT append or throw fatal error
+        return {
+          synced: false,
+          mode: 'local',
+          message: `Sheet "${sheetName}" belum tersedia di Spreadsheet; perubahan tersimpan lokal.`
+        };
+      }
+
+      const data = await getRes.json();
+      const rows: any[][] = data.values || [];
+      if (rows.length < 2) {
+        return {
+          synced: false,
+          mode: 'sheets_api',
+          message: `Belum ada baris program di sheet "${sheetName}"; perubahan tersimpan lokal.`
+        };
+      }
+
+      const headers: string[] = rows[0].map((h: any) => String(h || '').trim().toLowerCase());
+      let idColIdx = headers.indexOf('id_program');
+      if (idColIdx === -1) idColIdx = headers.indexOf('id');
+      if (idColIdx === -1) idColIdx = 0;
+
+      // Strict lookup by row id_program (never by program name)
+      let matchedRowIdxZeroBased = -1;
+      for (let i = 1; i < rows.length; i++) {
+        if (String(rows[i]?.[idColIdx] || '').trim() === targetId) {
+          matchedRowIdxZeroBased = i;
+          break;
+        }
+      }
+
+      if (matchedRowIdxZeroBased === -1) {
+        return {
+          synced: false,
+          mode: 'sheets_api',
+          message: `Baris dengan ID "${targetId}" tidak ditemukan di Google Sheets (tidak menambah baris baru).`
+        };
+      }
+
+      const sheetRowNumber = matchedRowIdxZeroBased + 1; // 1-based
+      const updatedHeaders = [...headers];
+      const existingRow = [...(rows[matchedRowIdxZeroBased] || [])];
+
+      const fieldMap: Record<string, string | number> = {
+        id_program: targetId,
+        id: targetId,
+        program: program.program || '',
+        tanggung_jawab: program.tanggungJawab || '',
+        pj: program.tanggungJawab || '',
+        target_waktu: program.targetWaktu || '',
+        target: program.targetWaktu || '',
+        semester: program.semester,
+        tahun: program.tahun || '',
+        status: program.status,
+        deskripsi: program.deskripsi || '',
+        notes: program.notes || '',
+        bukti_fisik: program.evidenceName || '',
+        link_file: program.evidenceUrl || '',
+        evidence_name: program.evidenceName || '',
+        evidence_url: program.evidenceUrl || '',
+        updated_at: program.updated_at || new Date().toISOString(),
+        updated_by: program.updated_by || 'Suherman, S.Pd.Gr'
+      };
+
+      // Ensure updated_at and updated_by columns exist in header row
+      let headerExtended = false;
+      ['updated_at', 'updated_by'].forEach((colName) => {
+        if (!updatedHeaders.includes(colName)) {
+          updatedHeaders.push(colName);
+          headerExtended = true;
+        }
+      });
+
+      while (existingRow.length < updatedHeaders.length) {
+        existingRow.push('');
+      }
+
+      updatedHeaders.forEach((h, cIdx) => {
+        if (Object.prototype.hasOwnProperty.call(fieldMap, h)) {
+          existingRow[cIdx] = fieldMap[h];
+        }
+      });
+
+      const lastColLetter = columnIndexToLetter(updatedHeaders.length - 1);
+
+      if (headerExtended) {
+        const headerRange = encodeURIComponent(`'${sheetName}'!A1:${lastColLetter}1`);
+        await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId.trim()}/values/${headerRange}?valueInputOption=USER_ENTERED`,
+          {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ values: [rows[0].concat(updatedHeaders.slice(rows[0].length))] })
+          }
+        );
+      }
+
+      const rowRange = encodeURIComponent(`'${sheetName}'!A${sheetRowNumber}:${lastColLetter}${sheetRowNumber}`);
+      const putRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId.trim()}/values/${rowRange}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ values: [existingRow] })
+        }
+      );
+
+      if (!putRes.ok) {
+        return {
+          synced: false,
+          mode: 'sheets_api',
+          error: `Gagal menulis perubahan ke Google Sheets (${putRes.status}).`
+        };
+      }
+
+      return {
+        synced: true,
+        mode: 'sheets_api',
+        message: `Baris #${sheetRowNumber} berhasil diperbarui di Google Sheets.`
+      };
+    } catch (err: any) {
+      console.warn('Program Kerja Sheets API update failed:', err);
+      return {
+        synced: false,
+        mode: 'sheets_api',
+        error: err?.message || 'Gagal memperbarui Google Sheets.'
+      };
+    }
+  }
+
+  return {
+    synced: false,
+    mode: 'local',
+    message: 'Perubahan tersimpan di aplikasi (lokal).'
+  };
 }
 

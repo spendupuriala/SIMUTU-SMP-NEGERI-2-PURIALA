@@ -38,7 +38,8 @@ import {
   DEFAULT_SPREADSHEET_ID, 
   fetchGoogleSheetNilai, 
   fetchGoogleSheetJurnal,
-  syncToGoogleSheetHook 
+  syncToGoogleSheetHook,
+  updateProgramInGoogleSheet
 } from './lib/googleSheetSync';
 import { 
   Bell, 
@@ -566,6 +567,12 @@ export default function App() {
     setNotifications(alerts);
   }, [nilaiSiswa, compliance, programs]);
 
+  // Current logged-in user name for audit columns (updated_by)
+  const currentUserName =
+    gDriveUser?.displayName && gDriveUser.displayName !== 'Akun Google'
+      ? String(gDriveUser.displayName)
+      : 'Suherman, S.Pd.Gr';
+
   // Handler: Add a program
   const handleAddProgram = (newProg: Omit<ProgramKerja, 'id'>) => {
     const p: ProgramKerja = {
@@ -573,6 +580,44 @@ export default function App() {
       id: `prog-${Date.now()}`
     };
     setPrograms(prev => [p, ...prev]);
+  };
+
+  // Handler: Edit / update existing program strictly by id (never append a new row)
+  const handleUpdateProgram = async (id: string, updates: Partial<ProgramKerja>) => {
+    const targetId = String(id || '').trim();
+    const existing = programs.find(p => p.id === targetId);
+    if (!existing) {
+      return {
+        success: false,
+        error: `Data program dengan ID "${targetId}" tidak ditemukan.`
+      };
+    }
+
+    const updatedProgram: ProgramKerja = {
+      ...existing,
+      ...updates,
+      id: existing.id,
+      updated_at: updates.updated_at || new Date().toISOString(),
+      updated_by: updates.updated_by || currentUserName
+    };
+
+    // Update strictly by matching row id (never by program name)
+    setPrograms(prev => prev.map(p => (p.id === targetId ? updatedProgram : p)));
+
+    // Sync update to Google Sheets row matching id_program (NEVER append)
+    const sheetResult = await updateProgramInGoogleSheet({
+      program: updatedProgram,
+      webhookUrl: googleWebhookUrl,
+      spreadsheetId: googleSheetId,
+      accessToken: gDriveToken
+    });
+
+    return {
+      success: true,
+      synced: sheetResult.synced,
+      message: sheetResult.synced ? sheetResult.message : undefined,
+      error: sheetResult.error
+    };
   };
 
   // Handler: Update program status
@@ -846,10 +891,12 @@ export default function App() {
           <ProgramKerjaView 
             programs={programs}
             onAddProgram={handleAddProgram}
+            onUpdateProgram={handleUpdateProgram}
             onUpdateProgramStatus={handleUpdateProgramStatus}
             onUploadEvidence={handleUploadEvidence}
             onUpdateProgramNotes={handleUpdateProgramNotes}
             onDeleteProgram={handleDeleteProgram}
+            currentUserName={currentUserName}
           />
         );
       case 'analisis-akademik':

@@ -7,12 +7,17 @@ export interface ProgramKerja {
   targetWaktu: string;
   tanggungJawab: string;
   status: 'Belum' | 'Sedang' | 'Selesai';
+  tahun?: string;
+  deskripsi?: string;
   evidenceName?: string;
+  evidenceUrl?: string;
   evidenceType?: string;
   evidenceSize?: string;
   evidenceDate?: string;
   evidenceContent?: string; // base64 or placeholder
   notes?: string;
+  updated_at?: string;
+  updated_by?: string;
 }
 
 export const MASTER_MAPEL_LIST: string[] = [
