@@ -39,7 +39,8 @@ import {
   fetchGoogleSheetNilai, 
   fetchGoogleSheetJurnal,
   syncToGoogleSheetHook,
-  updateProgramInGoogleSheet
+  updateProgramInGoogleSheet,
+  addProgramToGoogleSheet
 } from './lib/googleSheetSync';
 import { 
   Bell, 
@@ -577,9 +578,18 @@ export default function App() {
   const handleAddProgram = (newProg: Omit<ProgramKerja, 'id'>) => {
     const p: ProgramKerja = {
       ...newProg,
-      id: `prog-${Date.now()}`
+      id: `prog-${Date.now()}`,
+      updated_at: new Date().toISOString(),
+      updated_by: currentUserName
     };
     setPrograms(prev => [p, ...prev]);
+
+    void addProgramToGoogleSheet({
+      program: p,
+      webhookUrl: googleWebhookUrl,
+      spreadsheetId: googleSheetId,
+      accessToken: gDriveToken
+    });
   };
 
   // Handler: Edit / update existing program strictly by id (never append a new row)

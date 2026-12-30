@@ -437,6 +437,10 @@ function doPost(e) {
         status: rec.status || 'Belum',
         deskripsi: rec.deskripsi || '',
         notes: rec.notes || '',
+        kendala: rec.kendala || '',
+        'kendala / tantangan': rec.kendala || '',
+        solusi: rec.solusi || '',
+        'solusi / tindak lanjut': rec.solusi || '',
         bukti_fisik: rec.evidenceName || '',
         link_file: rec.evidenceUrl || '',
         evidence_name: rec.evidenceName || '',
@@ -445,7 +449,15 @@ function doPost(e) {
         updated_by: rec.updated_by || 'System'
       };
 
-      // Ensure updated_at and updated_by columns exist
+      // Ensure Kendala, Solusi, updated_at, and updated_by columns exist
+      if (headers.indexOf('kendala') === -1 && headers.indexOf('kendala / tantangan') === -1) {
+        headers.push('kendala');
+        progSheet.getRange(1, headers.length).setValue('Kendala');
+      }
+      if (headers.indexOf('solusi') === -1 && headers.indexOf('solusi / tindak lanjut') === -1) {
+        headers.push('solusi');
+        progSheet.getRange(1, headers.length).setValue('Solusi');
+      }
       var requiredAuditCols = ['updated_at', 'updated_by'];
       requiredAuditCols.forEach(function(colName) {
         if (headers.indexOf(colName) === -1) {
@@ -465,6 +477,71 @@ function doPost(e) {
         row: matchedRowIndex,
         id_program: targetId,
         message: 'Program kerja berhasil diperbarui pada baris ' + matchedRowIndex
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // Action: Add new Program Kerja row including Kendala and Solusi columns
+    if (action === 'add_program' && json.record) {
+      var addProgSheetName = json.sheetName || "${DEFAULT_PROGRAM_SHEET_NAME}";
+      var addProgSheet = SpreadsheetApp.openById("${spreadsheetId}").getSheetByName(addProgSheetName);
+      if (!addProgSheet) {
+        addProgSheet = SpreadsheetApp.openById("${spreadsheetId}").insertSheet(addProgSheetName);
+        addProgSheet.appendRow(['id_program', 'program', 'tanggung_jawab', 'target_waktu', 'semester', 'tahun', 'status', 'deskripsi', 'notes', 'Kendala', 'Solusi', 'bukti_fisik', 'link_file', 'updated_at', 'updated_by']);
+      }
+
+      var addData = addProgSheet.getDataRange().getValues();
+      var addHeaders = addData.length > 0
+        ? addData[0].map(function(h) { return String(h || '').trim().toLowerCase(); })
+        : [];
+      if (addHeaders.length === 0) {
+        addHeaders = ['id_program', 'program', 'tanggung_jawab', 'target_waktu', 'semester', 'tahun', 'status', 'deskripsi', 'notes', 'kendala', 'solusi', 'bukti_fisik', 'link_file', 'updated_at', 'updated_by'];
+        addProgSheet.getRange(1, 1, 1, addHeaders.length).setValues([addHeaders]);
+      }
+
+      if (addHeaders.indexOf('kendala') === -1 && addHeaders.indexOf('kendala / tantangan') === -1) {
+        addHeaders.push('kendala');
+        addProgSheet.getRange(1, addHeaders.length).setValue('Kendala');
+      }
+      if (addHeaders.indexOf('solusi') === -1 && addHeaders.indexOf('solusi / tindak lanjut') === -1) {
+        addHeaders.push('solusi');
+        addProgSheet.getRange(1, addHeaders.length).setValue('Solusi');
+      }
+
+      var newRec = json.record;
+      var newColValues = {
+        id_program: String(newRec.id || ''),
+        id: String(newRec.id || ''),
+        program: newRec.program || '',
+        tanggung_jawab: newRec.tanggungJawab || '',
+        pj: newRec.tanggungJawab || '',
+        target_waktu: newRec.targetWaktu || '',
+        target: newRec.targetWaktu || '',
+        semester: newRec.semester || 1,
+        tahun: newRec.tahun || '',
+        status: newRec.status || 'Belum',
+        deskripsi: newRec.deskripsi || '',
+        notes: newRec.notes || '',
+        kendala: newRec.kendala || '',
+        'kendala / tantangan': newRec.kendala || '',
+        solusi: newRec.solusi || '',
+        'solusi / tindak lanjut': newRec.solusi || '',
+        bukti_fisik: newRec.evidenceName || '',
+        link_file: newRec.evidenceUrl || '',
+        evidence_name: newRec.evidenceName || '',
+        evidence_url: newRec.evidenceUrl || '',
+        updated_at: newRec.updated_at || new Date().toISOString(),
+        updated_by: newRec.updated_by || 'System'
+      };
+
+      var newRowValues = addHeaders.map(function(h) {
+        return Object.prototype.hasOwnProperty.call(newColValues, h) ? newColValues[h] : '';
+      });
+      addProgSheet.appendRow(newRowValues);
+
+      return ContentService.createTextOutput(JSON.stringify({
+        status: 'success',
+        id_program: String(newRec.id || ''),
+        message: 'Program kerja baru berhasil ditambahkan ke Google Sheets.'
       })).setMimeType(ContentService.MimeType.JSON);
     }
     
@@ -756,6 +833,10 @@ export async function updateProgramInGoogleSheet(params: {
         status: program.status,
         deskripsi: program.deskripsi || '',
         notes: program.notes || '',
+        kendala: program.kendala || '',
+        'kendala / tantangan': program.kendala || '',
+        solusi: program.solusi || '',
+        'solusi / tindak lanjut': program.solusi || '',
         bukti_fisik: program.evidenceName || '',
         link_file: program.evidenceUrl || '',
         evidence_name: program.evidenceName || '',
@@ -764,11 +845,23 @@ export async function updateProgramInGoogleSheet(params: {
         updated_by: program.updated_by || 'Suherman, S.Pd.Gr'
       };
 
-      // Ensure updated_at and updated_by columns exist in header row
+      // Ensure Kendala, Solusi, updated_at, and updated_by columns exist in header row
       let headerExtended = false;
+      const newHeaderLabels: string[] = [];
+      if (!updatedHeaders.includes('kendala') && !updatedHeaders.includes('kendala / tantangan')) {
+        updatedHeaders.push('kendala');
+        newHeaderLabels.push('Kendala');
+        headerExtended = true;
+      }
+      if (!updatedHeaders.includes('solusi') && !updatedHeaders.includes('solusi / tindak lanjut')) {
+        updatedHeaders.push('solusi');
+        newHeaderLabels.push('Solusi');
+        headerExtended = true;
+      }
       ['updated_at', 'updated_by'].forEach((colName) => {
         if (!updatedHeaders.includes(colName)) {
           updatedHeaders.push(colName);
+          newHeaderLabels.push(colName);
           headerExtended = true;
         }
       });
@@ -795,7 +888,7 @@ export async function updateProgramInGoogleSheet(params: {
               Authorization: `Bearer ${accessToken}`,
               'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ values: [rows[0].concat(updatedHeaders.slice(rows[0].length))] })
+            body: JSON.stringify({ values: [rows[0].concat(newHeaderLabels)] })
           }
         );
       }
@@ -842,4 +935,200 @@ export async function updateProgramInGoogleSheet(params: {
     message: 'Perubahan tersimpan di aplikasi (lokal).'
   };
 }
+
+/**
+ * Adds a new Program Kerja row to Google Sheets (including Kendala and Solusi columns).
+ */
+export async function addProgramToGoogleSheet(params: {
+  program: ProgramKerja;
+  webhookUrl?: string;
+  spreadsheetId?: string;
+  accessToken?: string | null;
+  sheetName?: string;
+}): Promise<ProgramSheetUpdateResult> {
+  const {
+    program,
+    webhookUrl = '',
+    spreadsheetId = DEFAULT_SPREADSHEET_ID,
+    accessToken = null,
+    sheetName = DEFAULT_PROGRAM_SHEET_NAME
+  } = params;
+
+  if (webhookUrl && webhookUrl.trim().startsWith('http')) {
+    try {
+      const response = await fetch(webhookUrl.trim(), {
+        method: 'POST',
+        mode: 'cors',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'add_program',
+          id_program: program.id,
+          sheetName,
+          record: program
+        })
+      });
+
+      if (!response.ok) {
+        return {
+          synced: false,
+          mode: 'webhook',
+          error: `Webhook Google Sheets merespons status ${response.status}.`
+        };
+      }
+
+      const resJson = await response.json();
+      if (resJson.status === 'success') {
+        return {
+          synced: true,
+          mode: 'webhook',
+          message: resJson.message || 'Program kerja baru berhasil disimpan ke Google Sheets.'
+        };
+      }
+
+      return {
+        synced: false,
+        mode: 'webhook',
+        error: resJson.message || resJson.error || 'Gagal menyimpan program kerja baru ke Google Sheets.'
+      };
+    } catch (err: any) {
+      console.warn('Program Kerja webhook add failed:', err);
+      return {
+        synced: false,
+        mode: 'webhook',
+        error: err?.message || 'Koneksi ke webhook Google Sheets gagal.'
+      };
+    }
+  }
+
+  if (accessToken && spreadsheetId.trim()) {
+    try {
+      const encodedRange = encodeURIComponent(`'${sheetName}'!A:Z`);
+      const getUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId.trim()}/values/${encodedRange}`;
+      const getRes = await fetch(getUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+
+      if (!getRes.ok) {
+        return {
+          synced: false,
+          mode: 'local',
+          message: `Sheet "${sheetName}" belum tersedia; program tersimpan lokal.`
+        };
+      }
+
+      const data = await getRes.json();
+      const rows: any[][] = data.values || [];
+      const originalHeaders: string[] = rows.length > 0 ? [...rows[0]] : [];
+      const updatedHeaders: string[] = originalHeaders.map((h: any) => String(h || '').trim().toLowerCase());
+
+      let headerExtended = false;
+      const newHeaderLabels: string[] = [];
+      if (updatedHeaders.length === 0) {
+        const defaults = ['id_program', 'program', 'tanggung_jawab', 'target_waktu', 'semester', 'tahun', 'status', 'deskripsi', 'notes', 'Kendala', 'Solusi', 'bukti_fisik', 'link_file', 'updated_at', 'updated_by'];
+        defaults.forEach((lbl) => {
+          updatedHeaders.push(lbl.toLowerCase());
+          newHeaderLabels.push(lbl);
+        });
+        headerExtended = true;
+      } else {
+        if (!updatedHeaders.includes('kendala') && !updatedHeaders.includes('kendala / tantangan')) {
+          updatedHeaders.push('kendala');
+          newHeaderLabels.push('Kendala');
+          headerExtended = true;
+        }
+        if (!updatedHeaders.includes('solusi') && !updatedHeaders.includes('solusi / tindak lanjut')) {
+          updatedHeaders.push('solusi');
+          newHeaderLabels.push('Solusi');
+          headerExtended = true;
+        }
+      }
+
+      const lastColLetter = columnIndexToLetter(updatedHeaders.length - 1);
+      if (headerExtended) {
+        const headerRange = encodeURIComponent(`'${sheetName}'!A1:${lastColLetter}1`);
+        await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId.trim()}/values/${headerRange}?valueInputOption=USER_ENTERED`,
+          {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ values: [originalHeaders.concat(newHeaderLabels)] })
+          }
+        );
+      }
+
+      const fieldMap: Record<string, string | number> = {
+        id_program: program.id,
+        id: program.id,
+        program: program.program || '',
+        tanggung_jawab: program.tanggungJawab || '',
+        pj: program.tanggungJawab || '',
+        target_waktu: program.targetWaktu || '',
+        target: program.targetWaktu || '',
+        semester: program.semester,
+        tahun: program.tahun || '',
+        status: program.status,
+        deskripsi: program.deskripsi || '',
+        notes: program.notes || '',
+        kendala: program.kendala || '',
+        'kendala / tantangan': program.kendala || '',
+        solusi: program.solusi || '',
+        'solusi / tindak lanjut': program.solusi || '',
+        bukti_fisik: program.evidenceName || '',
+        link_file: program.evidenceUrl || '',
+        evidence_name: program.evidenceName || '',
+        evidence_url: program.evidenceUrl || '',
+        updated_at: program.updated_at || new Date().toISOString(),
+        updated_by: program.updated_by || 'Suherman, S.Pd.Gr'
+      };
+
+      const newRow = updatedHeaders.map((h) =>
+        Object.prototype.hasOwnProperty.call(fieldMap, h) ? fieldMap[h] : ''
+      );
+
+      const appendRange = encodeURIComponent(`'${sheetName}'!A:${lastColLetter}`);
+      const appendRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId.trim()}/values/${appendRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ values: [newRow] })
+        }
+      );
+
+      if (!appendRes.ok) {
+        return {
+          synced: false,
+          mode: 'sheets_api',
+          error: `Gagal menambahkan baris ke Google Sheets (${appendRes.status}).`
+        };
+      }
+
+      return {
+        synced: true,
+        mode: 'sheets_api',
+        message: 'Program kerja baru berhasil ditambahkan ke Google Sheets.'
+      };
+    } catch (err: any) {
+      console.warn('Program Kerja Sheets API add failed:', err);
+      return {
+        synced: false,
+        mode: 'sheets_api',
+        error: err?.message || 'Gagal menambahkan program ke Google Sheets.'
+      };
+    }
+  }
+
+  return {
+    synced: false,
+    mode: 'local',
+    message: 'Program baru tersimpan di aplikasi (lokal).'
+  };
+}
+
 

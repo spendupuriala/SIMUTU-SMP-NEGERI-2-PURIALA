@@ -16,6 +16,8 @@ export interface ProgramKerja {
   evidenceDate?: string;
   evidenceContent?: string; // base64 or placeholder
   notes?: string;
+  kendala?: string;
+  solusi?: string;
   updated_at?: string;
   updated_by?: string;
 }
